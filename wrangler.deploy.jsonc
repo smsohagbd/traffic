@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "popads-traffic-guard",
+  "main": ".wrangler/build/bundle/index.js",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "no_bundle": true,
+  "rules": [
+    { "type": "ESModule", "globs": ["**/*.js"] },
+    { "type": "Text", "globs": ["**/*.css"] }
+  ],
+  "assets": {
+    "directory": ".wrangler/build/assets",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "binding": "ASSETS",
+    "run_worker_first": ["/*", "!/_next/static/*", "!/*/_next/static/*", "!/favicon.ico", "!/sw.js"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "popads-traffic-guard-db",
+      "database_id": "a91c4b70-c421-4b6d-9727-bbe2d1b19531"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

@@ -1,0 +1,305 @@
+import { env } from "cloudflare:workers";
+import { getRequestExecutionContext } from "vinext/shims/request-context";
+import { extractCloudflareRequestMeta } from "@/lib/cf-request";
+import { enrichIpAndCacheInBackground, resolveFastIpIntelligence } from "@/lib/ip-intel";
+import { analyzeTimezoneConsistency, checkLanguageCountryMatch } from "@/lib/timezone-scoring";
+import { evaluateTrafficTrust } from "@/lib/scorer";
+import {
+  buildCleanRedirectDestination,
+  getRedirectLinkBySlug,
+  getRedirectSettings,
+  isVisitorAllowedWithRules,
+  recordRedirectLinkHit,
+  resolveGeoTargetUrl,
+  sanitizeSlug,
+} from "@/lib/redirects-db";
+import {
+  checkRecent24hRepeat,
+  computeCompositeFingerprintHash,
+  countRepeatFingerprint,
+  saveVisitRecord,
+  updateVisitWithRemoteIpIntel,
+} from "@/lib/visits-db";
+import type { ClientFingerprintPayload } from "@/lib/types";
+
+function avoidsSelfLoop(destUrl: string | null, currentPath: string, requestOrigin: string): string | null {
+  if (!destUrl) return null;
+  try {
+    const parsed = new URL(destUrl, requestOrigin);
+    if (parsed.origin === requestOrigin && parsed.pathname === currentPath) {
+      return null;
+    }
+    return destUrl;
+  } catch {
+    return null;
+  }
+}
+
+export async function POST(request: Request) {
+  const reqStart = performance.now();
+  try {
+    const ctx = getRequestExecutionContext();
+    const waitUntil = ctx ? (p: Promise<unknown>) => ctx.waitUntil(p) : undefined;
+
+    const rawText = await request.text();
+    if (!rawText || rawText.length > 250_000) {
+      return Response.json({ ok: false, error: "Invalid payload size" }, { status: 400 });
+    }
+
+    const client = JSON.parse(rawText) as ClientFingerprintPayload;
+    const passiveOnly = Boolean(client.passiveOnly);
+    const cfMeta = extractCloudflareRequestMeta(request);
+    const requestOrigin = new URL(request.url).origin;
+    const workerEnv = env as unknown as Env & {
+      IPAPI_IS_KEY?: string;
+      CLOUDFLARE_RADAR_API_TOKEN?: string;
+    };
+
+    const rawSlug = typeof client.redirectSlug === "string" ? sanitizeSlug(client.redirectSlug) : "";
+
+    const [fastIp, settings, link, fingerprintHash] = await Promise.all([
+      resolveFastIpIntelligence(cfMeta, workerEnv.DB),
+      getRedirectSettings(workerEnv.DB),
+      rawSlug ? getRedirectLinkBySlug(workerEnv.DB, rawSlug) : Promise.resolve(null),
+      computeCompositeFingerprintHash(client),
+    ]);
+
+    let ipIntel = fastIp.intel;
+    let cacheHit = fastIp.cacheHit;
+
+    const repeatCount = await countRepeatFingerprint(workerEnv.DB, fingerprintHash);
+
+    const evaluateCurrent = (intel: typeof ipIntel) => {
+      const tzAnalysis = analyzeTimezoneConsistency(
+        client.timezone?.iana,
+        client.timezone?.offsetMinutes,
+        intel.timezone ?? cfMeta.timezone
+      );
+      const languageCountryMatch = checkLanguageCountryMatch(
+        client.navigator?.languages,
+        intel.countryCode ?? cfMeta.country
+      );
+      const assessment = evaluateTrafficTrust({
+        cfMeta,
+        ipIntel: intel,
+        tzAnalysis,
+        languageCountryMatch,
+        client,
+        jsExecuted: true,
+        repeatFingerprintCount: repeatCount,
+      });
+      return { tzAnalysis, languageCountryMatch, assessment };
+    };
+
+    let { tzAnalysis, languageCountryMatch, assessment } = evaluateCurrent(ipIntel);
+
+    // Build effective per-link or global routing configuration
+    const activeRules = link
+      ? {
+          canEvaluate:
+            !passiveOnly &&
+            settings.globalEnabled &&
+            link.is_active === 1 &&
+            link.redirect_enabled === 1,
+          minTrustScore: link.min_trust_score,
+          requireRealHuman: link.require_real_human === 1,
+          botFallbackUrl: link.bot_fallback_url,
+          repeat24hEnabled: link.repeat_24h_enabled === 1,
+          repeat24hLimit: link.repeat_24h_limit ?? 1,
+          repeat24hUrl: link.repeat_24h_url,
+          stripIncomingParams: link.strip_incoming_params === 1,
+          preserveQueryParams: link.strip_incoming_params !== 1,
+          customTagParams: link.custom_tag_params,
+          primaryTargetUrl:
+            link.funnel_mode === "blog_prelander"
+              ? `/#${link.blog_post_slug || "top-ai"}`
+              : resolveGeoTargetUrl(link, ipIntel.countryCode ?? cfMeta.country),
+        }
+      : {
+          canEvaluate:
+            !passiveOnly && settings.globalEnabled && settings.mainRedirectEnabled && !rawSlug,
+          minTrustScore: settings.minTrustScore,
+          requireRealHuman: settings.requireRealHuman,
+          botFallbackUrl: settings.botFallbackUrl,
+          repeat24hEnabled: settings.repeat24hEnabled,
+          repeat24hLimit: settings.repeat24hLimit ?? 1,
+          repeat24hUrl: settings.repeat24hUrl,
+          stripIncomingParams: settings.stripIncomingParams,
+          preserveQueryParams: settings.preserveQueryParams,
+          customTagParams: settings.customTagParams,
+          primaryTargetUrl: settings.mainTargetUrl,
+        };
+
+    const repeat24h =
+      activeRules.canEvaluate && activeRules.repeat24hEnabled
+        ? await checkRecent24hRepeat(workerEnv.DB, {
+            ipAddress: cfMeta.ipAddress,
+            fingerprintHash,
+            redirectSlug: link ? link.slug : null,
+            maxAllowedHits: activeRules.repeat24hLimit,
+            skipCrossIpDeviceMatch: assessment.parsedUa.osName === "iOS",
+          })
+        : {
+            seenIp24h: false,
+            seenDevice24h: false,
+            ipHits24h: 0,
+            deviceHits24h: 0,
+            isRepeat24h: false,
+          };
+
+    // Only wait up to 300ms inline for remote IP API if a dedicated API key/token is configured.
+    // Otherwise use instant 0ms local ASN classification (959 DC + 24 VPN ASNs) and enrich async in waitUntil
+    // so human redirects are never stalled by free-tier rate limits.
+    let remoteResolvedInline = false;
+    const hasDedicatedIpApi = Boolean(workerEnv.IPAPI_IS_KEY || workerEnv.CLOUDFLARE_RADAR_API_TOKEN);
+    if (
+      activeRules.canEvaluate &&
+      !cacheHit &&
+      hasDedicatedIpApi &&
+      isVisitorAllowedWithRules(assessment, activeRules) &&
+      !(activeRules.repeat24hEnabled && repeat24h.isRepeat24h)
+    ) {
+      const remotePromise = enrichIpAndCacheInBackground(cfMeta, workerEnv.DB, {
+        ipapiIsKey: workerEnv.IPAPI_IS_KEY,
+        radarToken: workerEnv.CLOUDFLARE_RADAR_API_TOKEN,
+      });
+
+      const remoteIntel = await Promise.race([
+        remotePromise,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 350)),
+      ]);
+
+      if (remoteIntel) {
+        ipIntel = remoteIntel;
+        cacheHit = true;
+        remoteResolvedInline = true;
+        ({ tzAnalysis, languageCountryMatch, assessment } = evaluateCurrent(ipIntel));
+      } else if (waitUntil) {
+        waitUntil(remotePromise.catch(() => null));
+      }
+    }
+
+    const currentPath = client.path || "/";
+    let redirectUrl: string | null = null;
+    let routeDecision: string = passiveOnly
+      ? rawSlug
+        ? "shortlink_disabled_blog"
+        : "passive_blog"
+      : "gate_disabled";
+
+    if (activeRules.canEvaluate) {
+      if (!isVisitorAllowedWithRules(assessment, activeRules)) {
+        const botDest = activeRules.botFallbackUrl
+          ? buildCleanRedirectDestination({
+              targetUrl: activeRules.botFallbackUrl,
+              requestOrigin,
+              stripIncomingParams: true,
+            })
+          : null;
+        redirectUrl = avoidsSelfLoop(botDest, currentPath, requestOrigin);
+        routeDecision = redirectUrl ? "bot_fallback_rule" : "blocked_stay";
+      } else if (activeRules.repeat24hEnabled && repeat24h.isRepeat24h) {
+        const repeatReasonParts: string[] = [];
+        if (repeat24h.seenIp24h) repeatReasonParts.push(`same IP (${repeat24h.ipHits24h}x)`);
+        if (repeat24h.seenDevice24h) repeatReasonParts.push(`same device (${repeat24h.deviceHits24h}x)`);
+        assessment.flags.push({
+          code: "REPEAT_24H_IP_OR_DEVICE",
+          category: "behavior",
+          severity: "info",
+          title: `24h Repeat Cap Reached (${activeRules.repeat24hLimit} max)`,
+          detail: `Matched ${repeatReasonParts.join(" & ")} within last 24h (limit=${activeRules.repeat24hLimit}); routed to 24h fallback.`,
+          penalty: 0,
+        });
+        const repeatDest = activeRules.repeat24hUrl
+          ? buildCleanRedirectDestination({
+              targetUrl: activeRules.repeat24hUrl,
+              requestOrigin,
+              stripIncomingParams: true,
+            })
+          : null;
+        redirectUrl = avoidsSelfLoop(repeatDest, currentPath, requestOrigin);
+        routeDecision = redirectUrl ? "repeat_24h_rule" : "repeat_24h_stay";
+      } else if (activeRules.primaryTargetUrl) {
+        const primaryDest = buildCleanRedirectDestination({
+          targetUrl: activeRules.primaryTargetUrl,
+          requestOrigin,
+          incomingQueryParams: client.queryParams ?? {},
+          stripIncomingParams: activeRules.stripIncomingParams,
+          preserveQueryParams: activeRules.preserveQueryParams,
+          customTagParams: activeRules.customTagParams,
+          sourceSlug: rawSlug || "home",
+        });
+        redirectUrl = avoidsSelfLoop(primaryDest, currentPath, requestOrigin);
+        routeDecision = redirectUrl
+          ? rawSlug
+            ? "shortlink_human"
+            : "human_primary"
+          : "no_target_stay";
+      } else {
+        routeDecision = "no_target_stay";
+      }
+    }
+
+    const visitId =
+      client.visitId && /^[a-zA-Z0-9_-]{8,64}$/.test(client.visitId)
+        ? client.visitId
+        : crypto.randomUUID();
+
+    await saveVisitRecord(workerEnv.DB, {
+      id: visitId,
+      fingerprintHash,
+      cfMeta,
+      ipIntel,
+      tzAnalysis,
+      languageCountryMatch,
+      assessment,
+      client,
+      jsExecuted: true,
+      queryParams: client.queryParams ?? {},
+      landingUrl: client.landingUrl ?? "",
+      path: currentPath,
+      referrer: client.referrer ?? "",
+      serverProcessingMs: Math.round(performance.now() - reqStart),
+      redirectSlug: rawSlug || null,
+      redirectedTo: redirectUrl,
+      routeDecision,
+      redirectStatus: redirectUrl ? "sent" : null,
+    });
+
+    if (link && (activeRules.canEvaluate || routeDecision === "shortlink_disabled_blog")) {
+      const sentPrimary = routeDecision === "shortlink_human" && Boolean(redirectUrl);
+      const hitPromise = recordRedirectLinkHit(workerEnv.DB, link.slug, sentPrimary);
+      if (waitUntil) waitUntil(hitPromise);
+      else await hitPromise;
+    }
+
+    if (!cacheHit && !remoteResolvedInline && waitUntil) {
+      waitUntil(
+        (async () => {
+          try {
+            const remoteIntel = await enrichIpAndCacheInBackground(cfMeta, workerEnv.DB, {
+              ipapiIsKey: workerEnv.IPAPI_IS_KEY,
+              radarToken: workerEnv.CLOUDFLARE_RADAR_API_TOKEN,
+            });
+            if (remoteIntel) {
+              await updateVisitWithRemoteIpIntel(workerEnv.DB, visitId, remoteIntel);
+            }
+          } catch {
+            // Keep fast local classification
+          }
+        })()
+      );
+    }
+
+    return Response.json(
+      { ok: true, visitId, redirectUrl, routeDecision },
+      {
+        status: 200,
+        headers: { "Cache-Control": "no-store" },
+      }
+    );
+  } catch (err) {
+    console.error("Collect error:", err);
+    return Response.json({ ok: false, redirectUrl: null }, { status: 500 });
+  }
+}
