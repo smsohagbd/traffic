@@ -29,6 +29,11 @@ interface StatsSummary {
   avgTrustScore: number;
   uniqueFingerprints: number;
   uniqueIps: number;
+  visibleNavigated: number;
+  hiddenNavigated: number;
+  humanSentUnconfirmed: number;
+  humanClosedOrStalled: number;
+  avgRedirectMs: number;
 }
 
 interface TopWebsite {
@@ -43,6 +48,31 @@ interface TopCountry {
   country: string;
   total: number;
   avg_score: number;
+}
+
+interface TopReferrer {
+  referrer: string;
+  total: number;
+  real_human: number;
+  dc_vpn: number;
+  visible_navigated: number;
+  avg_score: number;
+}
+
+function formatReferrerHost(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "(direct / no referrer)") return null;
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    if (host === "cashpilotshub.com" || host.endsWith(".cashpilotshub.com") || host.includes("popads-traffic-guard")) {
+      return null;
+    }
+    return u.pathname && u.pathname !== "/" ? `${host}${u.pathname}` : host;
+  } catch {
+    return trimmed;
+  }
 }
 
 function formatTimeAgo(ts: number): string {
@@ -103,6 +133,7 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
   const [stats, setStats] = useState<StatsSummary | null>(null);
   const [topWebsites, setTopWebsites] = useState<TopWebsite[]>([]);
   const [topCountries, setTopCountries] = useState<TopCountry[]>([]);
+  const [topReferrers, setTopReferrers] = useState<TopReferrer[]>([]);
   const [pathBreakdown, setPathBreakdown] = useState<PathAnalyticsRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedVisit, setSelectedVisit] = useState<VisitRecord | null>(null);
@@ -113,6 +144,9 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
   const [countryFilter, setCountryFilter] = useState("ALL");
   const [pathFilter, setPathFilter] = useState("ALL");
   const [routeDecisionFilter, setRouteDecisionFilter] = useState("ALL");
+  const [visibilityFilter, setVisibilityFilter] = useState("ALL");
+  const [redirectStatusFilter, setRedirectStatusFilter] = useState("ALL");
+  const [referrerFilter, setReferrerFilter] = useState("ALL");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState<PaginationMeta>({
@@ -124,13 +158,26 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
   });
   const [deleteIpInput, setDeleteIpInput] = useState("");
   const [actionToast, setActionToast] = useState<string | null>(null);
-  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(10);
+  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(30);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [origin, setOrigin] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
-    if (typeof window !== "undefined") setOrigin(window.location.origin);
+    if (typeof window !== "undefined") {
+      setOrigin(window.location.origin);
+      try {
+        const saved = window.localStorage.getItem("ptg_admin_auto_refresh_sec");
+        if (saved !== null) {
+          const parsed = Number(saved);
+          if ([0, 15, 30, 60].includes(parsed)) {
+            setAutoRefreshSec(parsed);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
   }, []);
 
   const popadsTemplateUrl = useMemo(() => {
@@ -152,6 +199,9 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
         country: countryFilter,
         pathFilter,
         routeDecision: routeDecisionFilter,
+        visibility: visibilityFilter,
+        redirectStatus: redirectStatusFilter,
+        referrerFilter,
         search,
         limit: "50",
         page: String(page),
@@ -168,6 +218,7 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
         stats?: StatsSummary;
         topWebsites?: TopWebsite[];
         topCountries?: TopCountry[];
+        topReferrers?: TopReferrer[];
         pathBreakdown?: PathAnalyticsRow[];
       };
       setVisits(data.visits ?? []);
@@ -175,6 +226,7 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
       setStats(data.stats ?? null);
       setTopWebsites(data.topWebsites ?? []);
       setTopCountries(data.topCountries ?? []);
+      setTopReferrers(data.topReferrers ?? []);
       setPathBreakdown(data.pathBreakdown ?? []);
       setRefreshTick((t) => t + 1);
     } finally {
@@ -188,6 +240,9 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
     countryFilter,
     pathFilter,
     routeDecisionFilter,
+    visibilityFilter,
+    redirectStatusFilter,
+    referrerFilter,
     search,
     page,
   ]);
@@ -199,6 +254,9 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
   useEffect(() => {
     if (!authenticated || autoRefreshSec <= 0) return;
     const id = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
       void fetchVisits();
     }, autoRefreshSec * 1000);
     return () => window.clearInterval(id);
@@ -357,13 +415,21 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={autoRefreshSec}
-              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setAutoRefreshSec(next);
+                try {
+                  window.localStorage.setItem("ptg_admin_auto_refresh_sec", String(next));
+                } catch {
+                  // ignore storage errors
+                }
+              }}
               className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
               title="Auto refresh interval"
             >
-              <option value={5}>Auto: 5s</option>
-              <option value={10}>Auto: 10s</option>
+              <option value={15}>Auto: 15s</option>
               <option value={30}>Auto: 30s</option>
+              <option value={60}>Auto: 60s</option>
               <option value={0}>Auto: Off</option>
             </select>
 
@@ -490,6 +556,102 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
           </div>
         </section>
 
+        {/* Redirect Delivery & Visibility Breakdown */}
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/40 p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              Human Redirect Delivery &amp; Visibility (Foreground vs Popunder)
+            </h2>
+            {(visibilityFilter !== "ALL" || redirectStatusFilter !== "ALL") && (
+              <button
+                onClick={() => {
+                  setPage(1);
+                  setVisibilityFilter("ALL");
+                  setRedirectStatusFilter("ALL");
+                }}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+              >
+                Clear Delivery Filter ✕
+              </button>
+            )}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <button
+              type="button"
+              onClick={() => {
+                setPage(1);
+                setVisibilityFilter("visible");
+                setRedirectStatusFilter("navigated");
+              }}
+              className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-left transition hover:border-emerald-400"
+            >
+              <p className="text-[11px] text-emerald-300">Visible (Foreground) Navigated</p>
+              <p className="mt-1 font-mono text-xl font-bold text-emerald-400">
+                {stats?.visibleNavigated ?? 0}
+              </p>
+              <p className="text-[10px] text-slate-400">User saw tab &amp; left for offer</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPage(1);
+                setVisibilityFilter("hidden");
+                setRedirectStatusFilter("navigated");
+              }}
+              className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 text-left transition hover:border-indigo-400"
+            >
+              <p className="text-[11px] text-indigo-300">Hidden (Popunder) Navigated</p>
+              <p className="mt-1 font-mono text-xl font-bold text-indigo-300">
+                {stats?.hiddenNavigated ?? 0}
+              </p>
+              <p className="text-[10px] text-slate-400">Background tab navigated</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPage(1);
+                setVisibilityFilter("ALL");
+                setRedirectStatusFilter("sent");
+              }}
+              className="rounded-xl border border-slate-700 bg-slate-900/70 p-3 text-left transition hover:border-slate-500"
+            >
+              <p className="text-[11px] text-slate-300">Sent (Unconfirmed)</p>
+              <p className="mt-1 font-mono text-xl font-bold text-white">
+                {stats?.humanSentUnconfirmed ?? 0}
+              </p>
+              <p className="text-[10px] text-slate-400">No pagehide beacon received</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPage(1);
+                setVisibilityFilter("hidden");
+                setRedirectStatusFilter("closed_before_visible");
+              }}
+              className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-left transition hover:border-amber-400"
+            >
+              <p className="text-[11px] text-amber-300">Closed Hidden / Stalled</p>
+              <p className="mt-1 font-mono text-xl font-bold text-amber-300">
+                {stats?.humanClosedOrStalled ?? 0}
+              </p>
+              <p className="text-[10px] text-slate-400">Closed before visible or blocked</p>
+            </button>
+
+            <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/5 p-3">
+              <p className="text-[11px] text-cyan-300">Avg Confirm Time</p>
+              <p className="mt-1 font-mono text-xl font-bold text-cyan-300">
+                {stats?.avgRedirectMs ? `${(stats.avgRedirectMs / 1000).toFixed(2)}s` : "—"}
+              </p>
+              <p className="text-[10px] text-slate-400">
+                {stats?.avgRedirectMs ? `${stats.avgRedirectMs} ms` : "Waiting for confirmed hits"}
+              </p>
+            </div>
+          </div>
+        </section>
+
         {/* Specific URL / Path, Zone & Country Breakdown */}
         {(pathBreakdown.length > 0 || topWebsites.length > 0 || topCountries.length > 0) && (
           <section className="grid gap-4 lg:grid-cols-3">
@@ -596,6 +758,69 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
           </section>
         )}
 
+        {/* Referring Websites / Traffic Sources */}
+        {topReferrers.length > 0 && (
+          <section className="rounded-2xl border border-slate-800 bg-slate-900/40 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
+                Referring Websites (Traffic Source Domains — Click to Filter)
+              </h2>
+              {referrerFilter !== "ALL" && (
+                <button
+                  onClick={() => {
+                    setPage(1);
+                    setReferrerFilter("ALL");
+                  }}
+                  className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] text-cyan-200 hover:bg-cyan-500/25"
+                >
+                  Clear Website Filter ✕
+                </button>
+              )}
+            </div>
+            <div className="max-h-64 overflow-x-auto overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-800 text-slate-400">
+                  <tr>
+                    <th className="pb-2">Referring Website / URL</th>
+                    <th className="pb-2 text-right">Hits</th>
+                    <th className="pb-2 text-right">Human</th>
+                    <th className="pb-2 text-right">Visible Nav</th>
+                    <th className="pb-2 text-right">DC/VPN</th>
+                    <th className="pb-2 text-right">Avg Score</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {topReferrers.map((r) => {
+                    const label = formatReferrerHost(r.referrer) ?? r.referrer;
+                    const active = referrerFilter === r.referrer;
+                    return (
+                      <tr
+                        key={r.referrer}
+                        onClick={() => {
+                          setPage(1);
+                          setReferrerFilter(active ? "ALL" : r.referrer);
+                        }}
+                        className={`cursor-pointer transition ${
+                          active ? "bg-cyan-500/15" : "hover:bg-slate-800/50"
+                        }`}
+                      >
+                        <td className="max-w-[320px] truncate py-1.5 font-mono text-cyan-200" title={r.referrer}>
+                          {label}
+                        </td>
+                        <td className="py-1.5 text-right font-mono font-semibold text-white">{r.total}</td>
+                        <td className="py-1.5 text-right font-mono text-emerald-400">{r.real_human}</td>
+                        <td className="py-1.5 text-right font-mono text-sky-300">{r.visible_navigated}</td>
+                        <td className="py-1.5 text-right font-mono text-amber-300">{r.dc_vpn}</td>
+                        <td className="py-1.5 text-right font-mono text-white">{r.avg_score}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
         {actionToast && (
           <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
             {actionToast}
@@ -611,7 +836,7 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
               setPage(1);
               setSearch(e.target.value);
             }}
-            placeholder="Search IP, ASN org, fingerprint hash, PopAds website_id, /r/slug, UA..."
+            placeholder="Search IP, ASN org, referrer website, fingerprint, website_id, /r/slug, UA..."
             className="min-w-[220px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white outline-none focus:border-sky-500"
           />
 
@@ -679,6 +904,36 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
             <option value="blocked_stay">Blocked (Stayed)</option>
           </select>
 
+          <select
+            value={visibilityFilter}
+            onChange={(e) => {
+              setPage(1);
+              setVisibilityFilter(e.target.value);
+            }}
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+          >
+            <option value="ALL">All Visibility</option>
+            <option value="visible">Visible (Foreground)</option>
+            <option value="hidden">Hidden (Popunder)</option>
+          </select>
+
+          <select
+            value={redirectStatusFilter}
+            onChange={(e) => {
+              setPage(1);
+              setRedirectStatusFilter(e.target.value);
+            }}
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+          >
+            <option value="ALL">All Redirect Status</option>
+            <option value="navigated">Confirmed Navigated</option>
+            <option value="clicked_fallback">Clicked Fallback</option>
+            <option value="sent">Sent (Unconfirmed)</option>
+            <option value="waiting_visible">Waiting Tab</option>
+            <option value="closed_before_visible">Closed Hidden</option>
+            <option value="blocked_or_stalled">Blocked / Stalled</option>
+          </select>
+
           {pathFilter !== "ALL" && (
             <button
               onClick={() => {
@@ -688,6 +943,18 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
               className="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 font-mono text-xs text-sky-300"
             >
               URL: {pathFilter} ✕
+            </button>
+          )}
+
+          {referrerFilter !== "ALL" && (
+            <button
+              onClick={() => {
+                setPage(1);
+                setReferrerFilter("ALL");
+              }}
+              className="rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 py-2 font-mono text-xs text-cyan-200"
+            >
+              Site: {formatReferrerHost(referrerFilter) ?? referrerFilter} ✕
             </button>
           )}
 
@@ -869,6 +1136,14 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
                           <div className="font-mono text-[10px] text-slate-400">
                             {v.popads_website_id ? `site:${v.popads_website_id}` : v.utm_source || "direct"}
                           </div>
+                          {formatReferrerHost(v.referrer) && (
+                            <div
+                              className="mt-0.5 max-w-[180px] truncate font-mono text-[10px] text-cyan-300"
+                              title={v.referrer || undefined}
+                            >
+                              from: {formatReferrerHost(v.referrer)}
+                            </div>
+                          )}
                           {v.redirect_slug && (
                             <div className="mt-0.5 font-mono text-[10px] text-slate-300">
                               /r/{v.redirect_slug}
@@ -932,8 +1207,24 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
                         </td>
 
                         <td className="whitespace-nowrap px-4 py-3 align-top font-mono text-[11px] text-slate-300">
-                          <div>{(v.dwell_ms / 1000).toFixed(1)}s dwell</div>
-                          <div className="text-slate-400">
+                          <div>{(v.dwell_ms / 1000).toFixed(1)}s stay</div>
+                          {v.redirect_confirmed_at && v.redirect_confirmed_at > v.created_at && (
+                            <div className="text-[10px] text-cyan-300">
+                              nav: {((v.redirect_confirmed_at - v.created_at) / 1000).toFixed(2)}s
+                            </div>
+                          )}
+                          <div className="mt-0.5">
+                            <span
+                              className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                v.visibility_state === "hidden"
+                                  ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-300"
+                                  : "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                              }`}
+                            >
+                              {v.visibility_state === "hidden" ? "HIDDEN (POPUNDER)" : "VISIBLE"}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-slate-400">
                             M:{v.mouse_moves} C:{v.clicks} S:{v.scroll_depth}%
                           </div>
                         </td>

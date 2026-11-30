@@ -19,6 +19,7 @@ export const CAMPAIGN_TRACKING_PARAM_KEYS = new Set([
   "websiteid",
   "siteid",
   "site_id",
+  "wid",
   "zoneid",
   "zone_id",
   "bid",
@@ -34,6 +35,11 @@ export const CAMPAIGN_TRACKING_PARAM_KEYS = new Set([
   "src",
   "source",
   "category",
+  "cat",
+  "cc",
+  "os",
+  "conn",
+  "carrier",
   "go",
   "ref",
 ]);
@@ -216,13 +222,22 @@ interface RedirectSettingsRow {
   updated_at: number;
 }
 
+const REDIRECT_CONFIG_CACHE_TTL_MS = 30_000;
+let cachedSettings: { expiresAt: number; value: RedirectSettings } | null = null;
+const cachedLinksBySlug = new Map<string, { expiresAt: number; value: RedirectLink | null }>();
+
 export async function getRedirectSettings(db: D1Database): Promise<RedirectSettings> {
+  const now = Date.now();
+  if (cachedSettings && cachedSettings.expiresAt > now) {
+    return cachedSettings.value;
+  }
+
   const row = await db
     .prepare("SELECT * FROM redirect_settings WHERE id = 1")
     .first<RedirectSettingsRow>();
 
   if (!row) {
-    return {
+    const fallback: RedirectSettings = {
       globalEnabled: false,
       mainRedirectEnabled: false,
       mainTargetUrl: "",
@@ -239,6 +254,8 @@ export async function getRedirectSettings(db: D1Database): Promise<RedirectSetti
       customHeadCode: "",
       updatedAt: 0,
     };
+    cachedSettings = { expiresAt: now + REDIRECT_CONFIG_CACHE_TTL_MS, value: fallback };
+    return fallback;
   }
 
   const stripIncoming =
@@ -246,7 +263,7 @@ export async function getRedirectSettings(db: D1Database): Promise<RedirectSetti
       ? Boolean(row.strip_incoming_params)
       : true;
 
-  return {
+  const parsed: RedirectSettings = {
     globalEnabled: Boolean(row.global_enabled),
     mainRedirectEnabled: Boolean(row.main_redirect_enabled),
     mainTargetUrl: row.main_target_url || "",
@@ -266,12 +283,15 @@ export async function getRedirectSettings(db: D1Database): Promise<RedirectSetti
     customHeadCode: row.custom_head_code ?? "",
     updatedAt: Number(row.updated_at ?? 0),
   };
+  cachedSettings = { expiresAt: now + REDIRECT_CONFIG_CACHE_TTL_MS, value: parsed };
+  return parsed;
 }
 
 export async function updateRedirectSettings(
   db: D1Database,
   patch: Partial<RedirectSettings>
 ): Promise<RedirectSettings> {
+  cachedSettings = null;
   const current = await getRedirectSettings(db);
   const nextGlobal =
     typeof patch.globalEnabled === "boolean" ? patch.globalEnabled : current.globalEnabled;
@@ -471,11 +491,22 @@ export async function getRedirectLinkBySlug(
 ): Promise<RedirectLink | null> {
   const clean = sanitizeSlug(slug);
   if (!clean) return null;
+  const now = Date.now();
+  const cached = cachedLinksBySlug.get(clean);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
   const row = await db
     .prepare("SELECT * FROM redirect_links WHERE slug = ?")
     .bind(clean)
     .first<RedirectLink>();
-  return row ? normalizeLinkRow(row) : null;
+  const normalized = row ? normalizeLinkRow(row) : null;
+  if (cachedLinksBySlug.size >= 100) cachedLinksBySlug.clear();
+  cachedLinksBySlug.set(clean, {
+    expiresAt: now + REDIRECT_CONFIG_CACHE_TTL_MS,
+    value: normalized,
+  });
+  return normalized;
 }
 
 export interface CreateRedirectLinkInput {
@@ -503,6 +534,7 @@ export async function createRedirectLink(
   db: D1Database,
   input: CreateRedirectLinkInput
 ): Promise<RedirectLink> {
+  cachedLinksBySlug.clear();
   const funnelMode: LinkFunnelMode =
     input.funnelMode === "blog_prelander" ? "blog_prelander" : "direct_clean";
   const blogPostSlug = sanitizeSlug(input.blogPostSlug || "top-ai") || "top-ai";
@@ -673,6 +705,7 @@ export async function updateRedirectLink(
   id: string,
   patch: UpdateRedirectLinkPatch
 ): Promise<RedirectLink | null> {
+  cachedLinksBySlug.clear();
   const row = await db
     .prepare("SELECT * FROM redirect_links WHERE id = ?")
     .bind(id)
@@ -848,7 +881,7 @@ export async function getRedirectLinkStats(
   rawSlug: string
 ): Promise<RedirectLinkDetailStats> {
   const slug = sanitizeSlug(rawSlug);
-  const [summaryRow, websiteRes, routeRes, countryRes, recentRes] = await Promise.all([
+  const [summaryRow, websiteRes, referrerRes, routeRes, countryRes, recentRes] = await Promise.all([
     db
       .prepare(
         `SELECT
@@ -861,7 +894,12 @@ export async function getRedirectLinkStats(
           SUM(CASE WHEN route_decision IN ('passive_blog', 'shortlink_disabled_blog') THEN 1 ELSE 0 END) AS blog_passive,
           ROUND(AVG(trust_score), 1) AS avg_score,
           COUNT(DISTINCT ip_address) AS unique_ips,
-          COUNT(DISTINCT fingerprint_hash) AS unique_devices
+          COUNT(DISTINCT fingerprint_hash) AS unique_devices,
+          SUM(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND visibility_state = 'visible' AND redirect_status IN ('navigated', 'clicked_fallback') THEN 1 ELSE 0 END) AS visible_navigated,
+          SUM(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND visibility_state = 'hidden' AND redirect_status IN ('navigated', 'clicked_fallback') THEN 1 ELSE 0 END) AS hidden_navigated,
+          SUM(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND COALESCE(redirect_status, 'sent') = 'sent' THEN 1 ELSE 0 END) AS sent_unconfirmed,
+          SUM(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND redirect_status IN ('closed_before_visible', 'blocked_or_stalled', 'waiting_visible') THEN 1 ELSE 0 END) AS closed_or_stalled,
+          ROUND(AVG(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND redirect_status IN ('navigated', 'clicked_fallback') AND redirect_confirmed_at > created_at THEN (redirect_confirmed_at - created_at) END), 0) AS avg_redirect_ms
          FROM visits
          WHERE redirect_slug = ?`
       )
@@ -884,6 +922,34 @@ export async function getRedirectLinkStats(
       .bind(slug)
       .all<{
         website_id: string;
+        total: number;
+        real_human: number;
+        bots_or_dc: number;
+        avg_score: number;
+      }>(),
+    db
+      .prepare(
+        `SELECT
+          CASE
+            WHEN referrer IS NULL OR referrer = ''
+              OR referrer LIKE 'https://cashpilotshub.com/%'
+              OR referrer LIKE 'https://popads-traffic-guard.%'
+            THEN '(direct / no referrer)'
+            ELSE referrer
+          END AS referrer,
+          COUNT(*) AS total,
+          SUM(CASE WHEN verdict = 'REAL_HUMAN' THEN 1 ELSE 0 END) AS real_human,
+          SUM(CASE WHEN verdict != 'REAL_HUMAN' THEN 1 ELSE 0 END) AS bots_or_dc,
+          ROUND(AVG(trust_score), 1) AS avg_score
+         FROM visits
+         WHERE redirect_slug = ?
+         GROUP BY 1
+         ORDER BY total DESC
+         LIMIT 25`
+      )
+      .bind(slug)
+      .all<{
+        referrer: string;
         total: number;
         real_human: number;
         bots_or_dc: number;
@@ -977,8 +1043,14 @@ export async function getRedirectLinkStats(
       avgTrustScore: Number(summaryRow?.avg_score ?? 0),
       uniqueIps: Number(summaryRow?.unique_ips ?? 0),
       uniqueDevices: Number(summaryRow?.unique_devices ?? 0),
+      visibleNavigated: Number(summaryRow?.visible_navigated ?? 0),
+      hiddenNavigated: Number(summaryRow?.hidden_navigated ?? 0),
+      sentUnconfirmed: Number(summaryRow?.sent_unconfirmed ?? 0),
+      closedOrStalled: Number(summaryRow?.closed_or_stalled ?? 0),
+      avgRedirectMs: Number(summaryRow?.avg_redirect_ms ?? 0),
     },
     websiteBreakdown: websiteRes.results ?? [],
+    referrerBreakdown: referrerRes.results ?? [],
     parameterBreakdown,
     routeDecisions: routeRes.results ?? [],
     countries: countryRes.results ?? [],
@@ -987,6 +1059,7 @@ export async function getRedirectLinkStats(
 }
 
 export async function deleteRedirectLink(db: D1Database, id: string): Promise<void> {
+  cachedLinksBySlug.clear();
   await db.prepare("DELETE FROM redirect_links WHERE id = ?").bind(id).run();
 }
 

@@ -907,7 +907,11 @@ export function TelemetryCollector({
         window.removeEventListener("pagehide", onPageHide);
 
         const sendRedirectStatus = (status: string) => {
-          const payloadStr = JSON.stringify({ visitId, status });
+          const payloadStr = JSON.stringify({
+            visitId,
+            status,
+            dwellMs: Math.max(0, Math.round(performance.now() - startTime)),
+          });
           if (navigator.sendBeacon) {
             navigator.sendBeacon(
               "/api/collect/redirect-status",

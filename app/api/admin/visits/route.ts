@@ -21,6 +21,9 @@ export async function GET(request: Request) {
   const country = url.searchParams.get("country") || "ALL";
   const pathFilter = url.searchParams.get("pathFilter") || "ALL";
   const routeDecision = url.searchParams.get("routeDecision") || "ALL";
+  const visibility = url.searchParams.get("visibility") || "ALL";
+  const redirectStatus = url.searchParams.get("redirectStatus") || "ALL";
+  const referrerFilter = url.searchParams.get("referrerFilter") || "ALL";
   const search = url.searchParams.get("search") || "";
   const exportFormat = url.searchParams.get("export");
 
@@ -43,6 +46,9 @@ export async function GET(request: Request) {
     country,
     pathFilter,
     routeDecision,
+    visibility,
+    redirectStatus,
+    referrerFilter,
     search,
     limit,
     offset,

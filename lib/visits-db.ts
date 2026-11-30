@@ -147,7 +147,7 @@ export function extractPopAdsParams(queryParams: Record<string, string>) {
     utmSource: getAny(["utm_source", "source", "src"]),
     utmMedium: getAny(["utm_medium", "medium"]),
     utmCampaign: getAny(["utm_campaign", "campaign", "campaignid", "campaign_id", "cid"]),
-    websiteId: getAny(["website_id", "websiteid", "siteid", "site_id", "zoneid", "zone_id", "subid", "pubid"]),
+    websiteId: getAny(["website_id", "websiteid", "siteid", "site_id", "wid", "zoneid", "zone_id", "subid", "pubid"]),
     bid: getAny(["bid", "cpc", "cpm", "cost", "price"]),
     quality: getAny(["quality", "qual", "q"]),
     category: getAny(["category", "cat", "categoryid"]),
@@ -273,7 +273,19 @@ export async function saveVisitRecord(
       now,
       landingUrl || null,
       path || "/",
-      referrer || cfMeta.headers.referer || null,
+      (() => {
+        if (referrer) return referrer;
+        const hdrRef = cfMeta.headers.referer || "";
+        if (!hdrRef) return null;
+        try {
+          if (landingUrl && new URL(hdrRef).origin === new URL(landingUrl).origin) {
+            return null;
+          }
+        } catch {
+          // ignore malformed URL
+        }
+        return hdrRef;
+      })(),
       pop.utmSource,
       pop.utmMedium,
       pop.utmCampaign,
@@ -371,18 +383,34 @@ export async function saveVisitRecord(
 export async function updateVisitRedirectStatus(
   db: D1Database,
   visitId: string,
-  status: string
+  status: string,
+  dwellMs?: number
 ): Promise<void> {
   const now = Date.now();
-  // Preserve terminal confirmation statuses over earlier intermediate states
+  const safeDwell =
+    typeof dwellMs === "number" && Number.isFinite(dwellMs) && dwellMs >= 0
+      ? Math.min(Math.round(dwellMs), 3_600_000)
+      : null;
+  // Preserve terminal confirmation statuses and original visibility_state
   await db
     .prepare(
       `UPDATE visits
-       SET redirect_status = ?, redirect_confirmed_at = ?, updated_at = ?
-       WHERE id = ?
-         AND COALESCE(redirect_status, '') NOT IN ('navigated', 'clicked_fallback')`
+       SET redirect_status = CASE
+             WHEN COALESCE(redirect_status, '') IN ('navigated', 'clicked_fallback') THEN redirect_status
+             ELSE ?
+           END,
+           redirect_confirmed_at = CASE
+             WHEN COALESCE(redirect_status, '') IN ('navigated', 'clicked_fallback') THEN redirect_confirmed_at
+             ELSE ?
+           END,
+           dwell_ms = CASE
+             WHEN ? IS NOT NULL AND ? > COALESCE(dwell_ms, 0) THEN ?
+             ELSE dwell_ms
+           END,
+           updated_at = ?
+       WHERE id = ?`
     )
-    .bind(status, now, now, visitId)
+    .bind(status, now, safeDwell, safeDwell, safeDwell, now, visitId)
     .run();
 }
 
@@ -659,6 +687,16 @@ export async function updateVisitWithRemoteIpIntel(
     .run();
 }
 
+const AGGREGATE_CACHE_TTL_MS = 180_000;
+let cachedAggregates: {
+  expiresAt: number;
+  statsRes: Record<string, number | null> | null;
+  websitesRes: Record<string, unknown>[];
+  countriesRes: Record<string, unknown>[];
+  pathRes: Record<string, unknown>[];
+  referrersRes: Record<string, unknown>[];
+} | null = null;
+
 export interface VisitQueryFilters {
   verdict?: string;
   ipType?: string;
@@ -666,6 +704,9 @@ export interface VisitQueryFilters {
   country?: string;
   pathFilter?: string;
   routeDecision?: string;
+  visibility?: string;
+  redirectStatus?: string;
+  referrerFilter?: string;
   search?: string;
   limit?: number;
   offset?: number;
@@ -708,12 +749,34 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
     whereClauses.push("route_decision = ?");
     binds.push(filters.routeDecision);
   }
+  if (filters.visibility && filters.visibility !== "ALL") {
+    whereClauses.push("visibility_state = ?");
+    binds.push(filters.visibility);
+  }
+  if (filters.redirectStatus && filters.redirectStatus !== "ALL") {
+    if (filters.redirectStatus === "sent") {
+      whereClauses.push("COALESCE(redirect_status, 'sent') = 'sent'");
+    } else {
+      whereClauses.push("redirect_status = ?");
+      binds.push(filters.redirectStatus);
+    }
+  }
+  if (filters.referrerFilter && filters.referrerFilter !== "ALL") {
+    if (filters.referrerFilter === "(direct / no referrer)") {
+      whereClauses.push(
+        "(referrer IS NULL OR referrer = '' OR referrer LIKE 'https://cashpilotshub.com/%' OR referrer LIKE 'https://popads-traffic-guard.%')"
+      );
+    } else {
+      whereClauses.push("referrer = ?");
+      binds.push(filters.referrerFilter);
+    }
+  }
   if (filters.search && filters.search.trim()) {
     const q = `%${filters.search.trim()}%`;
     whereClauses.push(
-      "(ip_address LIKE ? OR cf_as_org LIKE ? OR ip_provider_name LIKE ? OR fingerprint_hash LIKE ? OR popads_website_id LIKE ? OR redirect_slug LIKE ? OR path LIKE ? OR utm_source LIKE ? OR utm_campaign LIKE ? OR user_agent LIKE ?)"
+      "(ip_address LIKE ? OR cf_as_org LIKE ? OR ip_provider_name LIKE ? OR fingerprint_hash LIKE ? OR popads_website_id LIKE ? OR redirect_slug LIKE ? OR path LIKE ? OR referrer LIKE ? OR utm_source LIKE ? OR utm_campaign LIKE ? OR user_agent LIKE ?)"
     );
-    binds.push(q, q, q, q, q, q, q, q, q, q);
+    binds.push(q, q, q, q, q, q, q, q, q, q, q);
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
@@ -744,7 +807,12 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
       SUM(CASE WHEN tz_match_status IN ('exact_match', 'offset_match') THEN 1 ELSE 0 END) AS tz_match,
       ROUND(AVG(trust_score), 1) AS avg_trust_score,
       COUNT(DISTINCT fingerprint_hash) AS unique_fingerprints,
-      COUNT(DISTINCT ip_address) AS unique_ips
+      COUNT(DISTINCT ip_address) AS unique_ips,
+      SUM(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND visibility_state = 'visible' AND redirect_status IN ('navigated', 'clicked_fallback') THEN 1 ELSE 0 END) AS visible_navigated,
+      SUM(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND visibility_state = 'hidden' AND redirect_status IN ('navigated', 'clicked_fallback') THEN 1 ELSE 0 END) AS hidden_navigated,
+      SUM(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND COALESCE(redirect_status, 'sent') = 'sent' THEN 1 ELSE 0 END) AS human_sent_unconfirmed,
+      SUM(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND redirect_status IN ('closed_before_visible', 'blocked_or_stalled', 'waiting_visible') THEN 1 ELSE 0 END) AS human_closed_or_stalled,
+      ROUND(AVG(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND redirect_status IN ('navigated', 'clicked_fallback') AND redirect_confirmed_at > created_at THEN (redirect_confirmed_at - created_at) END), 0) AS avg_redirect_ms
     FROM visits
   `;
 
@@ -787,16 +855,61 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
     LIMIT 20
   `;
 
-  const [countRes, listRes, statsRes, websitesRes, countriesRes, pathRes] = await Promise.all([
-    db.prepare(countQuery).bind(...binds).first<{ cnt: number }>(),
+  const topReferrersQuery = `
+    SELECT
+      CASE
+        WHEN referrer IS NULL OR referrer = ''
+          OR referrer LIKE 'https://cashpilotshub.com/%'
+          OR referrer LIKE 'https://popads-traffic-guard.%'
+        THEN '(direct / no referrer)'
+        ELSE referrer
+      END AS referrer,
+      COUNT(*) AS total,
+      SUM(CASE WHEN verdict = 'REAL_HUMAN' THEN 1 ELSE 0 END) AS real_human,
+      SUM(CASE WHEN is_datacenter = 1 OR is_vpn = 1 OR is_proxy = 1 THEN 1 ELSE 0 END) AS dc_vpn,
+      SUM(CASE WHEN route_decision IN ('shortlink_human', 'human_primary') AND visibility_state = 'visible' AND redirect_status IN ('navigated', 'clicked_fallback') THEN 1 ELSE 0 END) AS visible_navigated,
+      ROUND(AVG(trust_score), 1) AS avg_score
+    FROM visits
+    GROUP BY 1
+    ORDER BY total DESC
+    LIMIT 20
+  `;
+
+  const now = Date.now();
+  const useAggCache = cachedAggregates !== null && cachedAggregates.expiresAt > now;
+  const skipCountQuery = whereSql === "" && useAggCache && cachedAggregates?.statsRes !== null;
+
+  const [countRes, listRes] = await Promise.all([
+    skipCountQuery
+      ? Promise.resolve(null)
+      : db.prepare(countQuery).bind(...binds).first<{ cnt: number }>(),
     db.prepare(listQuery).bind(...binds, limit, offset).all<VisitRecord>(),
-    db.prepare(statsQuery).first<Record<string, number | null>>(),
-    db.prepare(topWebsitesQuery).all<Record<string, unknown>>(),
-    db.prepare(topCountriesQuery).all<Record<string, unknown>>(),
-    db.prepare(pathBreakdownQuery).all<Record<string, unknown>>(),
   ]);
 
-  const totalFiltered = Number(countRes?.cnt ?? 0);
+  let agg = cachedAggregates;
+  if (!useAggCache || !agg) {
+    const [statsRes, websitesRes, countriesRes, pathRes, referrersRes] = await Promise.all([
+      db.prepare(statsQuery).first<Record<string, number | null>>(),
+      db.prepare(topWebsitesQuery).all<Record<string, unknown>>(),
+      db.prepare(topCountriesQuery).all<Record<string, unknown>>(),
+      db.prepare(pathBreakdownQuery).all<Record<string, unknown>>(),
+      db.prepare(topReferrersQuery).all<Record<string, unknown>>(),
+    ]);
+    agg = {
+      expiresAt: now + AGGREGATE_CACHE_TTL_MS,
+      statsRes,
+      websitesRes: websitesRes.results ?? [],
+      countriesRes: countriesRes.results ?? [],
+      pathRes: pathRes.results ?? [],
+      referrersRes: referrersRes.results ?? [],
+    };
+    cachedAggregates = agg;
+  }
+
+  const statsRes = agg.statsRes;
+  const totalFiltered = skipCountQuery
+    ? Number(statsRes?.total ?? 0)
+    : Number(countRes?.cnt ?? 0);
 
   return {
     visits: listRes.results ?? [],
@@ -821,9 +934,15 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
       avgTrustScore: Number(statsRes?.avg_trust_score ?? 0),
       uniqueFingerprints: Number(statsRes?.unique_fingerprints ?? 0),
       uniqueIps: Number(statsRes?.unique_ips ?? 0),
+      visibleNavigated: Number(statsRes?.visible_navigated ?? 0),
+      hiddenNavigated: Number(statsRes?.hidden_navigated ?? 0),
+      humanSentUnconfirmed: Number(statsRes?.human_sent_unconfirmed ?? 0),
+      humanClosedOrStalled: Number(statsRes?.human_closed_or_stalled ?? 0),
+      avgRedirectMs: Number(statsRes?.avg_redirect_ms ?? 0),
     },
-    topWebsites: websitesRes.results ?? [],
-    topCountries: countriesRes.results ?? [],
-    pathBreakdown: pathRes.results ?? [],
+    topWebsites: agg.websitesRes,
+    topCountries: agg.countriesRes,
+    pathBreakdown: agg.pathRes,
+    topReferrers: agg.referrersRes,
   };
 }

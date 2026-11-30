@@ -164,17 +164,21 @@ export function analyzeTimezoneConsistency(
     };
   }
 
-  if (diffMinutes !== null && diffMinutes === 0) {
+  if (diffMinutes !== null && diffMinutes <= 60) {
+    const hoursDiff = (diffMinutes / 60).toFixed(1).replace(/\.0$/, "");
     return {
       browserTimezone: normBrowser,
       browserOffsetMinutes: effectiveBrowserOffset,
       ipTimezone: normIp,
       ipOffsetMinutes: ipCalcOffset,
       status: "offset_match",
-      diffMinutes: 0,
+      diffMinutes,
       ianaOffsetValid,
       browserCalculatedOffsetMinutes: browserCalcOffset,
-      explanation: `Same UTC offset (${formatUtcOffset(ipCalcOffset)}), regional zone differs: IP ${normIp} vs Browser ${normBrowser}.`,
+      explanation:
+        diffMinutes === 0
+          ? `Same UTC offset (${formatUtcOffset(ipCalcOffset)}), regional zone differs: IP ${normIp} vs Browser ${normBrowser}.`
+          : `Within 1h UTC offset tolerance (${hoursDiff}h apart): IP ${normIp} vs Browser ${normBrowser}.`,
     };
   }
 

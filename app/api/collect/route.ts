@@ -1,7 +1,11 @@
 import { env } from "cloudflare:workers";
 import { getRequestExecutionContext } from "vinext/shims/request-context";
 import { extractCloudflareRequestMeta } from "@/lib/cf-request";
-import { enrichIpAndCacheInBackground, resolveFastIpIntelligence } from "@/lib/ip-intel";
+import {
+  enrichIpAndCacheInBackground,
+  fetchFastKeyedIpIntel,
+  resolveFastIpIntelligence,
+} from "@/lib/ip-intel";
 import { analyzeTimezoneConsistency, checkLanguageCountryMatch } from "@/lib/timezone-scoring";
 import { evaluateTrafficTrust } from "@/lib/scorer";
 import {
@@ -147,35 +151,26 @@ export async function POST(request: Request) {
             isRepeat24h: false,
           };
 
-    // Only wait up to 300ms inline for remote IP API if a dedicated API key/token is configured.
-    // Otherwise use instant 0ms local ASN classification (959 DC + 24 VPN ASNs) and enrich async in waitUntil
-    // so human redirects are never stalled by free-tier rate limits.
+    // Fast 180ms bounded inline check with keyed ipapi.is only; full dual ipapi.is + ip-api.com enrichment
+    // always runs asynchronously in ctx.waitUntil so human redirects are never stalled by slower secondary APIs.
     let remoteResolvedInline = false;
-    const hasDedicatedIpApi = Boolean(workerEnv.IPAPI_IS_KEY || workerEnv.CLOUDFLARE_RADAR_API_TOKEN);
     if (
       activeRules.canEvaluate &&
       !cacheHit &&
-      hasDedicatedIpApi &&
+      workerEnv.IPAPI_IS_KEY &&
       isVisitorAllowedWithRules(assessment, activeRules) &&
       !(activeRules.repeat24hEnabled && repeat24h.isRepeat24h)
     ) {
-      const remotePromise = enrichIpAndCacheInBackground(cfMeta, workerEnv.DB, {
-        ipapiIsKey: workerEnv.IPAPI_IS_KEY,
-        radarToken: workerEnv.CLOUDFLARE_RADAR_API_TOKEN,
-      });
-
-      const remoteIntel = await Promise.race([
-        remotePromise,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 350)),
+      const fastPromise = fetchFastKeyedIpIntel(cfMeta, workerEnv.IPAPI_IS_KEY);
+      const fastRemote = await Promise.race([
+        fastPromise,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 180)),
       ]);
 
-      if (remoteIntel) {
-        ipIntel = remoteIntel;
-        cacheHit = true;
-        remoteResolvedInline = true;
+      if (fastRemote) {
+        ipIntel = fastRemote;
         ({ tzAnalysis, languageCountryMatch, assessment } = evaluateCurrent(ipIntel));
-      } else if (waitUntil) {
-        waitUntil(remotePromise.catch(() => null));
+        // Keep cacheHit=false so waitUntil still runs full dual ipapi.is+ip-api.com merge and persists cache
       }
     }
 

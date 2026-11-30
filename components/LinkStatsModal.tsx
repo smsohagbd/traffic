@@ -130,6 +130,42 @@ export function LinkStatsModal({
                 </div>
               </div>
 
+              {/* Visibility & Redirect Delivery Breakdown */}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+                  <div className="text-[11px] text-emerald-300">Visible Navigated</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-emerald-400">
+                    {data.summary.visibleNavigated}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/5 p-3">
+                  <div className="text-[11px] text-indigo-300">Hidden (Popunder) Navigated</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-indigo-300">
+                    {data.summary.hiddenNavigated}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-700 bg-slate-900/50 p-3">
+                  <div className="text-[11px] text-slate-300">Sent (Unconfirmed)</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-white">
+                    {data.summary.sentUnconfirmed}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3">
+                  <div className="text-[11px] text-amber-300">Closed Hidden / Stalled</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-amber-300">
+                    {data.summary.closedOrStalled}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/5 p-3">
+                  <div className="text-[11px] text-cyan-300">Avg Confirm Time</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-cyan-300">
+                    {data.summary.avgRedirectMs
+                      ? `${(data.summary.avgRedirectMs / 1000).toFixed(2)}s`
+                      : "—"}
+                  </div>
+                </div>
+              </div>
+
               {/* Received Parameters + PopAds Website Breakdown */}
               <div className="grid gap-4 lg:grid-cols-2">
                 <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
@@ -198,6 +234,42 @@ export function LinkStatsModal({
                           ))}
                         </tbody>
                       </table>
+                    )}
+                  </div>
+
+                  <div className="border-t border-slate-800 pt-3">
+                    <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-cyan-300">
+                      Referring Websites on /r/{slug}
+                    </h4>
+                    {data.referrerBreakdown.length === 0 ? (
+                      <p className="text-xs text-slate-500">No referrer data yet.</p>
+                    ) : (
+                      <div className="max-h-40 overflow-y-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-slate-800 text-slate-400">
+                            <tr>
+                              <th className="pb-1.5">Website / URL</th>
+                              <th className="pb-1.5 text-right">Hits</th>
+                              <th className="pb-1.5 text-right">Human</th>
+                              <th className="pb-1.5 text-right">Bot/DC</th>
+                              <th className="pb-1.5 text-right">Avg</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/60">
+                            {data.referrerBreakdown.map((r) => (
+                              <tr key={r.referrer}>
+                                <td className="max-w-[190px] truncate py-1 font-mono text-cyan-200" title={r.referrer}>
+                                  {r.referrer}
+                                </td>
+                                <td className="py-1 text-right font-mono">{r.total}</td>
+                                <td className="py-1 text-right font-mono text-emerald-400">{r.real_human}</td>
+                                <td className="py-1 text-right font-mono text-rose-400">{r.bots_or_dc}</td>
+                                <td className="py-1 text-right font-mono text-white">{r.avg_score}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
                   </div>
 

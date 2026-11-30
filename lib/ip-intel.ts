@@ -143,6 +143,9 @@ export interface FastIpResolution {
  * Instant edge IP intelligence using local ASN dataset + D1 cache ONLY.
  * Never blocks on external third-party HTTP calls.
  */
+const MEM_IP_CACHE_TTL_MS = 5 * 60 * 1000;
+const memIpCache = new Map<string, { expiresAt: number; intel: IpIntelResult }>();
+
 export async function resolveFastIpIntelligence(
   cfMeta: CloudflareRequestMeta,
   db?: D1Database
@@ -164,6 +167,11 @@ export async function resolveFastIpIntelligence(
     };
   }
 
+  const memCached = memIpCache.get(ip);
+  if (memCached && memCached.expiresAt > Date.now()) {
+    return { intel: mergeWithLocal(memCached.intel, local), cacheHit: true };
+  }
+
   if (db) {
     try {
       const cached = await db
@@ -172,26 +180,29 @@ export async function resolveFastIpIntelligence(
         .first<CacheRow>();
 
       if (cached) {
+        const merged = mergeWithLocal(
+          {
+            ipType: cached.ip_type,
+            isDatacenter: Boolean(cached.is_datacenter),
+            isResidential: Boolean(cached.is_residential),
+            isMobileCarrier: Boolean(cached.is_mobile),
+            isVpn: Boolean(cached.is_vpn),
+            isProxy: Boolean(cached.is_proxy),
+            isTor: Boolean(cached.is_tor),
+            isCrawler: Boolean(cached.is_crawler),
+            providerName: cached.provider_name,
+            source: `cache:${cached.source}`,
+            asn: cached.asn ?? cfMeta.asn,
+            asOrg: cached.as_org ?? cfMeta.asOrganization,
+            timezone: cached.timezone ?? cfMeta.timezone,
+            countryCode: cached.country_code ?? cfMeta.country,
+          },
+          local
+        );
+        if (memIpCache.size >= 500) memIpCache.clear();
+        memIpCache.set(ip, { expiresAt: Date.now() + MEM_IP_CACHE_TTL_MS, intel: merged });
         return {
-          intel: mergeWithLocal(
-            {
-              ipType: cached.ip_type,
-              isDatacenter: Boolean(cached.is_datacenter),
-              isResidential: Boolean(cached.is_residential),
-              isMobileCarrier: Boolean(cached.is_mobile),
-              isVpn: Boolean(cached.is_vpn),
-              isProxy: Boolean(cached.is_proxy),
-              isTor: Boolean(cached.is_tor),
-              isCrawler: Boolean(cached.is_crawler),
-              providerName: cached.provider_name,
-              source: `cache:${cached.source}`,
-              asn: cached.asn ?? cfMeta.asn,
-              asOrg: cached.as_org ?? cfMeta.asOrganization,
-              timezone: cached.timezone ?? cfMeta.timezone,
-              countryCode: cached.country_code ?? cfMeta.country,
-            },
-            local
-          ),
+          intel: merged,
           cacheHit: true,
         };
       }
@@ -445,6 +456,16 @@ async function fetchIpApiIs(ip: string, key?: string): Promise<IpIntelResult | n
   } catch {
     return null;
   }
+}
+
+export async function fetchFastKeyedIpIntel(
+  cfMeta: CloudflareRequestMeta,
+  ipapiIsKey: string
+): Promise<IpIntelResult | null> {
+  if (!ipapiIsKey || isPrivateOrLoopbackIp(cfMeta.ipAddress)) return null;
+  const local = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+  const remote = await fetchIpApiIs(cfMeta.ipAddress, ipapiIsKey);
+  return remote ? mergeWithLocal(remote, local) : null;
 }
 
 async function fetchIpApiCom(ip: string): Promise<IpIntelResult | null> {

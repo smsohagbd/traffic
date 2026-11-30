@@ -16,6 +16,7 @@ import {
 } from "../lib/redirects-db.ts";
 import { isReservedPostSlug, normalizeCtaButtonsInput } from "../lib/blog-db.ts";
 import { parseCustomHeadTags } from "../lib/head-tags.ts";
+import { buildFastGateHtml } from "../lib/fast-gate-html.ts";
 import type { ClientFingerprintPayload, CloudflareRequestMeta } from "../lib/types.ts";
 
 function makeCfMeta(overrides: Partial<CloudflareRequestMeta> = {}): CloudflareRequestMeta {
@@ -204,6 +205,11 @@ test("Timezone analyzer checks exact match, aliases, mismatches, and JS API spoo
   const alias = analyzeTimezoneConsistency("Asia/Calcutta", -330, "Asia/Kolkata");
   assert.equal(alias.status, "exact_match");
   assert.equal(alias.ianaOffsetValid, true);
+
+  // 1-hour difference (e.g. adjacent zone / DST / regional ISP routing) should be treated as normal offset_match
+  const oneHourDiff = analyzeTimezoneConsistency("America/New_York", 300, "America/Chicago");
+  assert.equal(oneHourDiff.status, "offset_match");
+  assert.equal(oneHourDiff.diffMinutes, 60);
 
   const mismatch = analyzeTimezoneConsistency("Asia/Dhaka", -360, "America/New_York");
   assert.equal(mismatch.status, "mismatch");
@@ -687,4 +693,229 @@ test("Dual IP API merger combines ipapi.is and ip-api.com detection flags accura
   assert.equal(merged.ipType, "vpn");
   assert.equal(merged.providerName, "Mullvad VPN");
   assert.equal(mergeRemoteIntelResults(null, ipApiCom)?.source, "ip-api.com");
+});
+
+test("Android Chrome background popunder with outerWidth=0 and innerWidth>0 passes as REAL_HUMAN", () => {
+  const cfMeta = makeCfMeta({
+    country: "US",
+    timezone: "America/Chicago",
+    asn: 7018,
+    asOrganization: "ATT-INTERNET4",
+    headers: {
+      ...makeCfMeta().headers,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    },
+  });
+  const ipIntel = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+  const client = makeClient({
+    navigator: {
+      ...makeClient().navigator,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+      platform: "Linux armv8l",
+      languages: ["en-US", "en"],
+    },
+    timezone: {
+      ...makeClient().timezone,
+      iana: "America/Chicago",
+      offsetMinutes: 360,
+    },
+    screen: {
+      ...makeClient().screen,
+      width: 412,
+      height: 915,
+      availWidth: 412,
+      availHeight: 915,
+      innerWidth: 412,
+      innerHeight: 780,
+      outerWidth: 0,
+      outerHeight: 0,
+    },
+    graphics: {
+      ...makeClient().graphics,
+      webglUnmaskedVendor: "Qualcomm",
+      webglUnmaskedRenderer: "Adreno (TM) 730",
+      canvasNoiseDetected: false,
+      canvasSeededNoise: false,
+    },
+    fonts: {
+      detected: ["Roboto", "Arial"],
+      count: 2,
+      hash: "android_fonts",
+    },
+    behavior: {
+      ...makeClient().behavior,
+      visibilityState: "hidden",
+      wasFocused: false,
+    },
+  });
+  const tzAnalysis = analyzeTimezoneConsistency("America/Chicago", 360, "America/Chicago");
+  const res = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis,
+    languageCountryMatch: true,
+    client,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+
+  assert.equal(res.verdict, "REAL_HUMAN");
+  assert.ok(res.trustScore >= 85, `Expected >=85, got ${res.trustScore}`);
+  assert.ok(!res.flags.some((f) => f.code === "ZERO_OUTER_WINDOW"));
+});
+
+test("Fast HTML gate renders lightweight standalone gate without Next.js chunks", () => {
+  const html = buildFastGateHtml("xu528p");
+  assert.ok(html.length < 15_000, `Expected compact <15KB HTML, got ${html.length}`);
+  assert.ok(html.includes('content="strict-origin-when-cross-origin"'));
+  assert.ok(html.includes("/api/collect"));
+  assert.ok(html.includes("/api/collect/redirect-status"));
+  assert.ok(html.includes('"xu528p"'));
+  assert.ok(!html.includes("/_next/static/"));
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1], "Expected inline script block");
+  assert.doesNotThrow(() => new Function(scriptMatch[1]));
+});
+
+test("Windows Desktop Chrome background popunder with outerWidth=0 passes as REAL_HUMAN", () => {
+  const cfMeta = makeCfMeta({
+    country: "BD",
+    timezone: "Asia/Dhaka",
+    asn: 136385,
+    asOrganization: "Expart Online",
+    headers: {
+      ...makeCfMeta().headers,
+      userAgent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    },
+  });
+  const ipIntel = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+  const client = makeClient({
+    navigator: {
+      ...makeClient().navigator,
+      userAgent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      platform: "Win32",
+      vendor: "Google Inc.",
+      languages: ["en-US", "en"],
+      maxTouchPoints: 0,
+    },
+    screen: {
+      ...makeClient().screen,
+      width: 1920,
+      height: 1080,
+      availWidth: 1920,
+      availHeight: 1040,
+      innerWidth: 1366,
+      innerHeight: 768,
+      outerWidth: 0,
+      outerHeight: 0,
+      pointerCoarse: false,
+      hoverNone: false,
+    },
+    graphics: {
+      ...makeClient().graphics,
+      webglUnmaskedVendor: "Google Inc. (Microsoft)",
+      webglUnmaskedRenderer: "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      canvasNoiseDetected: false,
+      canvasSeededNoise: false,
+    },
+    fonts: {
+      detected: ["Arial", "Calibri", "Cambria", "Consolas", "Segoe UI", "Bahnschrift"],
+      count: 6,
+      hash: "win_fonts",
+    },
+    behavior: {
+      ...makeClient().behavior,
+      visibilityState: "hidden",
+      wasFocused: false,
+    },
+  });
+  const tzAnalysis = analyzeTimezoneConsistency("Asia/Dhaka", -360, "Asia/Dhaka");
+  const res = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis,
+    languageCountryMatch: true,
+    client,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+
+  assert.equal(res.verdict, "REAL_HUMAN");
+  assert.ok(res.trustScore >= 85, `Expected >=85, got ${res.trustScore}`);
+  assert.ok(!res.flags.some((f) => f.code === "ZERO_OUTER_WINDOW"));
+});
+
+test("Real iOS mobile WebKit with pixel jitter and Samsung Internet hidden 0x0 popunder both pass as REAL_HUMAN", () => {
+  // 1. iOS Safari Private / Lockdown adding pixel jitter to getImageData()
+  const iosCf = makeCfMeta({ country: "SE", timezone: "Europe/Berlin", asn: 3301, asOrganization: "Telia Company AB" });
+  const iosIntel = classifyFromAsnAndOrg(iosCf.asn, iosCf.asOrganization, iosCf.country, iosCf.timezone);
+  const iosClient = makeClient({
+    graphics: { ...makeClient().graphics, canvasNoiseDetected: true, canvasSeededNoise: true },
+    timezone: { ...makeClient().timezone, iana: "Europe/Stockholm", offsetMinutes: -60 },
+    behavior: { ...makeClient().behavior, visibilityState: "hidden", wasFocused: false },
+  });
+  const iosTz = analyzeTimezoneConsistency("Europe/Stockholm", -60, "Europe/Berlin");
+  const iosRes = evaluateTrafficTrust({
+    cfMeta: iosCf,
+    ipIntel: iosIntel,
+    tzAnalysis: iosTz,
+    languageCountryMatch: true,
+    client: iosClient,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+  assert.equal(iosRes.verdict, "REAL_HUMAN");
+  assert.ok(iosRes.trustScore >= 90, `Expected iOS >=90, got ${iosRes.trustScore}`);
+
+  // 2. Samsung Internet hidden popunder reporting 0x0 viewport before first layout
+  const samCf = makeCfMeta({
+    country: "GB",
+    timezone: "Europe/London",
+    asn: 5089,
+    asOrganization: "Virgin Media Limited",
+    headers: {
+      ...makeCfMeta().headers,
+      userAgent: "Mozilla/5.0 (Linux; Android 13; SAMSUNG SM-A536B) AppleWebKit/537.36 SamsungBrowser/23.0 Chrome/115.0.0.0 Mobile Safari/537.36",
+    },
+  });
+  const samIntel = classifyFromAsnAndOrg(samCf.asn, samCf.asOrganization, samCf.country, samCf.timezone);
+  const samClient = makeClient({
+    navigator: {
+      ...makeClient().navigator,
+      userAgent: samCf.headers.userAgent!,
+      platform: "Linux armv8l",
+      languages: ["en-GB", "en"],
+    },
+    timezone: { ...makeClient().timezone, iana: "Europe/London", offsetMinutes: 0 },
+    screen: {
+      ...makeClient().screen,
+      width: 360,
+      height: 800,
+      availWidth: 360,
+      availHeight: 800,
+      innerWidth: 0,
+      innerHeight: 0,
+      outerWidth: 0,
+      outerHeight: 0,
+    },
+    graphics: { ...makeClient().graphics, webglUnmaskedVendor: "ARM", webglUnmaskedRenderer: "Mali-G68" },
+    fonts: { detected: ["Roboto", "Arial"], count: 2, hash: "sam_fonts" },
+    behavior: { ...makeClient().behavior, visibilityState: "hidden", wasFocused: false },
+  });
+  const samTz = analyzeTimezoneConsistency("Europe/London", 0, "Europe/London");
+  const samRes = evaluateTrafficTrust({
+    cfMeta: samCf,
+    ipIntel: samIntel,
+    tzAnalysis: samTz,
+    languageCountryMatch: true,
+    client: samClient,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+  assert.equal(samRes.verdict, "REAL_HUMAN");
+  assert.ok(samRes.trustScore >= 90, `Expected Samsung >=90, got ${samRes.trustScore}`);
 });

@@ -119,13 +119,6 @@ CREATE TABLE IF NOT EXISTS visits (
 );
 
 CREATE INDEX IF NOT EXISTS idx_visits_created_at ON visits(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_visits_fingerprint ON visits(fingerprint_hash);
-CREATE INDEX IF NOT EXISTS idx_visits_ip ON visits(ip_address);
-CREATE INDEX IF NOT EXISTS idx_visits_verdict ON visits(verdict);
-CREATE INDEX IF NOT EXISTS idx_visits_ip_type ON visits(ip_type);
-CREATE INDEX IF NOT EXISTS idx_visits_country ON visits(cf_country);
-CREATE INDEX IF NOT EXISTS idx_visits_popads_site ON visits(popads_website_id);
-CREATE INDEX IF NOT EXISTS idx_visits_redirect_slug ON visits(redirect_slug);
 
 CREATE TABLE IF NOT EXISTS ip_intel_cache (
   ip TEXT PRIMARY KEY,

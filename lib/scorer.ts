@@ -394,7 +394,15 @@ export function evaluateTrafficTrust(params: {
       });
     }
 
-    if (client.screen.outerWidth === 0 || client.screen.outerHeight === 0) {
+    const isHiddenPopunder =
+      client.behavior.visibilityState === "hidden" || !client.behavior.wasFocused;
+    const isZeroViewport =
+      client.screen.innerWidth === 0 || client.screen.innerHeight === 0;
+    if (
+      (client.screen.outerWidth === 0 || client.screen.outerHeight === 0) &&
+      !isHiddenPopunder &&
+      (parsedUa.deviceType === "desktop" || isZeroViewport)
+    ) {
       addFlag({
         code: "ZERO_OUTER_WINDOW",
         category: "browser",
@@ -662,10 +670,11 @@ export function evaluateTrafficTrust(params: {
       });
     }
 
-    // Canvas double-render or solid-fill seeded noise injection (anti-detect browser fingerprint randomization)
-    // Exempt Brave Farbling and iOS Safari 17+/Private Browsing built-in fingerprinting protection (unless deterministic pixel seeding is detected).
+    // Canvas double-render or solid-fill noise injection (anti-detect browser fingerprint randomization)
+    // Exempt Brave Farbling and iOS WebKit built-in Advanced Fingerprinting Protection (which also perturbs getImageData).
+    // Anti-detect desktops spoofing iOS are still caught by GPU/Font mismatch + webdriver checks.
     const isIosCanvasNoiseProtection =
-      parsedUa.osName === "iOS" && !client.graphics.canvasSeededNoise;
+      parsedUa.osName === "iOS" && !client.navigator.webdriver;
     if (client.graphics.canvasNoiseDetected && !client.navigator.braveDetected && !isIosCanvasNoiseProtection) {
       addFlag({
         code: "CANVAS_NOISE_INJECTION",

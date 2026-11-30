@@ -435,9 +435,21 @@ export interface RedirectLinkDetailStats {
     avgTrustScore: number;
     uniqueIps: number;
     uniqueDevices: number;
+    visibleNavigated: number;
+    hiddenNavigated: number;
+    sentUnconfirmed: number;
+    closedOrStalled: number;
+    avgRedirectMs: number;
   };
   websiteBreakdown: Array<{
     website_id: string;
+    total: number;
+    real_human: number;
+    bots_or_dc: number;
+    avg_score: number;
+  }>;
+  referrerBreakdown: Array<{
+    referrer: string;
     total: number;
     real_human: number;
     bots_or_dc: number;
