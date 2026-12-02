@@ -915,33 +915,47 @@ test("Funnel Ad 1 pre-lander is static, cacheable and checks on click", () => {
   assert.doesNotThrow(() => new Function(scriptMatch[1]));
 });
 
-test("Stable device hash ignores randomized canvas/audio noise so 24h cap works on mobile", async () => {
+test("Stable device hash: noisy browser stays stable, different devices of same model differ", async () => {
   const base = makeClient();
-  const noisy = makeClient({
-    graphics: {
-      ...base.graphics,
-      canvasHash: "different-random-canvas-123",
-      canvasNoiseDetected: true,
-      webglHash: "different-random-webgl",
-    },
-    audio: { ...base.audio, audioHash: "different-random-audio" },
-    fonts: { ...base.fonts, hash: "different-random-fonts" },
+
+  // A browser that randomizes fingerprints (iOS AFP / Brave farbling) must still produce a
+  // STABLE device hash across reloads, even though canvas/webgl/audio bytes change each load.
+  const noisyLoad1 = makeClient({
+    graphics: { ...base.graphics, canvasHash: "random-canvas-load-1", canvasNoiseDetected: true, webglHash: "random-webgl-1" },
+    audio: { ...base.audio, audioHash: "random-audio-1" },
+    fonts: { ...base.fonts, hash: "random-fonts-1" },
   });
-
+  const noisyLoad2 = makeClient({
+    graphics: { ...base.graphics, canvasHash: "random-canvas-load-2", canvasNoiseDetected: true, webglHash: "random-webgl-2" },
+    audio: { ...base.audio, audioHash: "random-audio-2" },
+    fonts: { ...base.fonts, hash: "random-fonts-2" },
+  });
   assert.equal(
-    await computeStableDeviceHash(base),
-    await computeStableDeviceHash(noisy),
-    "device hash must stay stable despite canvas/audio/font noise"
+    await computeStableDeviceHash(noisyLoad1),
+    await computeStableDeviceHash(noisyLoad2),
+    "noisy browser must hash stably across reloads"
   );
 
-  // Composite fingerprint hash may legitimately differ under noise (it is for signal richness),
-  // but must still be a stable value for the same input.
-  assert.equal(
-    await computeCompositeFingerprintHash(base),
-    await computeCompositeFingerprintHash(base)
+  // Two DIFFERENT physical phones of the same model (same screen/UA/hw) but different
+  // canvas/GPU/fonts must hash DIFFERENTLY. Previously they collided, which false-flagged
+  // brand-new users as 24h repeats.
+  const phoneA = makeClient({
+    graphics: { ...base.graphics, canvasHash: "canvas-AAA", webglHash: "webgl-AAA", webglUnmaskedRenderer: "Adreno (TM) 610", canvasNoiseDetected: false },
+    audio: { ...base.audio, audioHash: "audio-AAA" },
+    fonts: { ...base.fonts, hash: "fonts-AAA" },
+  });
+  const phoneB = makeClient({
+    graphics: { ...base.graphics, canvasHash: "canvas-BBB", webglHash: "webgl-BBB", webglUnmaskedRenderer: "Adreno (TM) 610", canvasNoiseDetected: false },
+    audio: { ...base.audio, audioHash: "audio-BBB" },
+    fonts: { ...base.fonts, hash: "fonts-BBB" },
+  });
+  assert.notEqual(
+    await computeStableDeviceHash(phoneA),
+    await computeStableDeviceHash(phoneB),
+    "different devices of the same model must NOT collide on device hash"
   );
 
-  // A genuinely different device should produce a different stable hash.
+  // A genuinely different device (different screen/OS) must also differ.
   const otherDevice = makeClient({
     screen: { ...base.screen, width: 1280, height: 800, devicePixelRatio: 1 },
     navigator: { ...base.navigator, platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131 Safari/537.36" },

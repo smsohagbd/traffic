@@ -58,17 +58,42 @@ export async function computeStableDeviceHash(
     /Mobile|Tablet|iPad/i.test(ua) ? "mobileish" : "desktopish",
   ].join("~");
 
+  // Per-device entropy: canvas/WebGL/audio/font fingerprints reliably differ BETWEEN
+  // physical devices of the same model (different GPU, drivers, DAC, installed fonts).
+  // They are ONLY included when the browser is not randomizing them, otherwise the same
+  // device would hash differently on every load (the original reason they were excluded).
+  //
+  // - canvasNoiseDetected / webglNoiseDetected / canvasSeededNoise = browser randomizes
+  //   the value each load (Brave farbling, iOS Advanced Fingerprinting Protection,
+  //   anti-detect spoofing) -> exclude, fall back to coarse hardware signals.
+  // - fonts.detected (the actual font list) is stable per install even when fonts.hash is
+  //   noisy, so it is always usable for entropy.
+  const g = client.graphics;
+  // If the browser randomizes canvas (iOS AFP/Brave farbling/anti-detect), it randomizes
+  // the other render fingerprints too, so fall back entirely to coarse hardware signals.
+  const fpRandomized = Boolean(g.canvasNoiseDetected || g.canvasSeededNoise || g.webglNoiseDetected);
+  const deviceEntropy = fpRandomized
+    ? ""
+    : [g.canvasHash ?? "", g.webglUnmaskedRenderer ?? g.webglRenderer ?? "", g.webglHash ?? "", client.audio?.audioHash ?? "", client.fonts?.hash ?? ""].join("~");
+
   const parts = [
     uaFamily,
     `${client.screen.width}x${client.screen.height}x${client.screen.colorDepth}`,
+    `${client.screen.availWidth || ""}x${client.screen.availHeight || ""}`,
     String(Math.round(client.screen.devicePixelRatio * 100)),
     String(nav.hardwareConcurrency ?? ""),
     String(nav.deviceMemory ?? ""),
     String(nav.maxTouchPoints ?? ""),
     nav.platform ?? "",
+    nav.vendor ?? "",
+    String(nav.cookieEnabled ?? ""),
+    String(nav.pdfViewerEnabled ?? ""),
+    String(nav.pluginsCount ?? ""),
+    String(nav.mimeTypesCount ?? ""),
     client.timezone.iana ?? "",
     String(client.timezone.offsetMinutes ?? ""),
     (nav.languages ?? []).slice(0, 2).join(","),
+    deviceEntropy,
   ].join("|");
   return (await sha256Hex(parts)).slice(0, 24);
 }
