@@ -252,19 +252,48 @@ export async function resolveFastIpIntelligence(
  *
  * Callers must treat this as best-effort and keep it off the redirect critical path where possible.
  */
+/**
+ * When paid/unlimited IP API is enabled, resolve geo for EVERY request (even known ASNs)
+ * so IP-country/timezone is always available for the browser-vs-IP geo check.
+ * Default off: use the 7-day cache and only call the API on cache miss / unknown ASN.
+ */
+function ipGeoAlways(): boolean {
+  const v = process.env.IP_GEO_ALWAYS?.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes";
+}
+
+/** True when geo data (country/timezone) is still missing for this IP. */
+function geoMissing(intel: IpIntelResult): boolean {
+  return !intel.countryCode || !intel.timezone;
+}
+
 export async function resolveHybridIpIntelligence(
   cfMeta: CloudflareRequestMeta,
   db?: D1Database,
-  options?: { timeoutMs?: number }
+  options?: { timeoutMs?: number; force?: boolean }
 ): Promise<FastIpResolution> {
   const ip = cfMeta.ipAddress;
   const base = await resolveFastIpIntelligence(cfMeta, db);
+  if (isPrivateOrLoopbackIp(ip)) return base;
 
-  // Only spend an API call on unknowns that we can't classify locally.
-  const shouldCheck =
-    !base.cacheHit && base.intel.isKnownAsn === false && !isPrivateOrLoopbackIp(ip);
+  // Resolve geo via the API when:
+  //  - forced (IP_GEO_ALWAYS / paid unlimited), or
+  //  - the ASN is unknown (local dataset can't classify it), or
+  //  - geo (country/timezone) is missing, which is the normal case on a VPS with no
+  //    request.cf. Without this, the browser-vs-IP timezone check never runs.
+  const needApi =
+    Boolean(options?.force) ||
+    ipGeoAlways() ||
+    base.intel.isKnownAsn === false ||
+    geoMissing(base.intel);
 
-  if (!shouldCheck) return base;
+  // Cache hit with full geo and no forçage = instant.
+  if (!needApi) return base;
+
+  // A cheap cache hit that already has geo is enough unless we truly force a refresh.
+  if (base.cacheHit && !geoMissing(base.intel) && !options?.force && !ipGeoAlways()) {
+    return base;
+  }
 
   // If a prewarm or another concurrent request already started resolving this IP,
   // reuse that single in-flight lookup instead of firing a second API call.

@@ -71,15 +71,20 @@ export async function POST(request: Request) {
       computeStableDeviceHash(client),
     ]);
 
-    const [fastIp, settings, link, repeatCount] = await Promise.all([
+    // Wave 1 (parallel): fast local IP intel, settings, link, repeat count AND the geo
+    // resolve. The geo resolve is bounded and usually a cache hit thanks to the gate
+    // prewarm, so on a VPS (no request.cf) IP country/timezone is available in time for
+    // the browser-vs-IP geo check. Everything below runs on the resolved intel.
+    const [fastIp, settings, link, repeatCount, geoIp] = await Promise.all([
       resolveFastIpIntelligence(cfMeta, workerEnv.DB),
       getRedirectSettings(workerEnv.DB),
       rawSlug ? getRedirectLinkBySlug(workerEnv.DB, rawSlug) : Promise.resolve(null),
       countRepeatFingerprint(workerEnv.DB, fingerprintHash),
+      resolveHybridIpIntelligence(cfMeta, workerEnv.DB, { timeoutMs: 350 }).catch(() => null),
     ]);
 
-    let ipIntel = fastIp.intel;
-    let cacheHit = fastIp.cacheHit;
+    let ipIntel = geoIp?.intel ?? fastIp.intel;
+    let cacheHit = geoIp ? geoIp.cacheHit : fastIp.cacheHit;
 
     const evaluateCurrent = (intel: typeof ipIntel) => {
       const tzAnalysis = analyzeTimezoneConsistency(
@@ -193,25 +198,9 @@ export async function POST(request: Request) {
       }
     }
 
-    // CF-only hybrid: for UNKNOWN ASNs (which the local dataset would otherwise classify as
-    // residential — hiding novel hosting/proxy networks), consult ip-api.com once (cached 7d).
-    // Known ASNs and cache hits never call the API, so the 45 req/min limit is barely touched.
-    if (
-      cfOnlyMode &&
-      activeRules.canEvaluate &&
-      !cacheHit &&
-      ipIntel.isKnownAsn === false &&
-      isVisitorAllowedWithRules(assessment, activeRules) &&
-      !(activeRules.repeat24hEnabled && repeat24h.isRepeat24h)
-    ) {
-      // Prewarm from the gate usually already resolved this IP, so this is a cache hit.
-      // If not, keep the inline wait short so the redirect is never stalled.
-      const hybrid = await resolveHybridIpIntelligence(cfMeta, workerEnv.DB, { timeoutMs: 150 });
-      if (hybrid.intel !== ipIntel) {
-        ipIntel = hybrid.intel;
-        ({ tzAnalysis, languageCountryMatch, assessment } = evaluateCurrent(ipIntel));
-      }
-    }
+    // NOTE: IP geo was already resolved in wave 1 (parallel), so the browser-vs-IP
+    // timezone/language check has data even on a VPS with no request.cf. No second
+    // sequential lookup here keeps the redirect path fast.
 
     const currentPath = client.path || "/";
     let redirectUrl: string | null = null;

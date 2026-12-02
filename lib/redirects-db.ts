@@ -224,7 +224,10 @@ interface RedirectSettingsRow {
   updated_at: number;
 }
 
-const REDIRECT_CONFIG_CACHE_TTL_MS = 30_000;
+// Short TTL: middleware and API routes are separate module instances, so an admin change
+// (enable/disable, edit) in the API process may not invalidate the middleware's copy.
+// A small TTL keeps the gate/redirect in sync within a few seconds without hammering D1.
+const REDIRECT_CONFIG_CACHE_TTL_MS = 5_000;
 let cachedSettings: { expiresAt: number; value: RedirectSettings } | null = null;
 const cachedLinksBySlug = new Map<string, { expiresAt: number; value: RedirectLink | null }>();
 
@@ -517,11 +520,17 @@ export async function getRedirectLinkBySlug(
     .bind(clean)
     .first<RedirectLink>();
   const normalized = row ? normalizeLinkRow(row) : null;
-  if (cachedLinksBySlug.size >= 100) cachedLinksBySlug.clear();
-  cachedLinksBySlug.set(clean, {
-    expiresAt: now + REDIRECT_CONFIG_CACHE_TTL_MS,
-    value: normalized,
-  });
+  // Only cache POSITIVE lookups. Middleware runs in a separate module instance and cannot
+  // see the API route's cache invalidation, so negative-caching a missing link here would
+  // make a freshly created link 404 on the gate (and "gate_disabled" in collect) for up to
+  // the TTL. A miss is cheap (one indexed query), so always re-check misses.
+  if (normalized) {
+    if (cachedLinksBySlug.size >= 100) cachedLinksBySlug.clear();
+    cachedLinksBySlug.set(clean, {
+      expiresAt: now + REDIRECT_CONFIG_CACHE_TTL_MS,
+      value: normalized,
+    });
+  }
   return normalized;
 }
 
