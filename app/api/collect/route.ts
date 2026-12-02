@@ -23,6 +23,7 @@ import {
   computeCompositeFingerprintHash,
   computeStableDeviceHash,
   countRepeatFingerprint,
+  isFingerprintRandomized,
   saveVisitRecord,
   updateVisitWithRemoteIpIntel,
 } from "@/lib/visits-db";
@@ -160,8 +161,11 @@ export async function POST(request: Request) {
             deviceHash,
             redirectSlug: link ? link.slug : null,
             maxAllowedHits: activeRules.repeat24hLimit,
-            // With a stable device hash we can now cross-IP match on iOS too.
+            // Cross-IP device matching only helps when the device hash is trustworthy.
             skipCrossIpDeviceMatch: false,
+            // Safari/Brave randomize fingerprints -> device hash collapses to the model, so
+            // only match on IP for them (avoids false repeat for same-model new users).
+            deviceReliable: !isFingerprintRandomized(client),
           })
         : {
             seenIp24h: false,

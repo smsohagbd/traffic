@@ -15,7 +15,11 @@ import {
   sanitizeSlug,
 } from "../lib/redirects-db.ts";
 import { isReservedPostSlug, normalizeCtaButtonsInput } from "../lib/blog-db.ts";
-import { computeCompositeFingerprintHash, computeStableDeviceHash } from "../lib/visits-db.ts";
+import {
+  computeCompositeFingerprintHash,
+  computeStableDeviceHash,
+  isFingerprintRandomized,
+} from "../lib/visits-db.ts";
 import { parseCustomHeadTags } from "../lib/head-tags.ts";
 import { buildFastGateHtml } from "../lib/fast-gate-html.ts";
 import { buildLanderHtml } from "../lib/lander-html.ts";
@@ -935,6 +939,10 @@ test("Stable device hash: noisy browser stays stable, different devices of same 
     await computeStableDeviceHash(noisyLoad2),
     "noisy browser must hash stably across reloads"
   );
+  // Noisy browsers must be flagged so repeat detection falls back to IP only
+  // (their device hash collapses to the device model and would false-match).
+  assert.equal(isFingerprintRandomized(noisyLoad1), true);
+  assert.equal(isFingerprintRandomized(base), false);
 
   // Two DIFFERENT physical phones of the same model (same screen/UA/hw) but different
   // canvas/GPU/fonts must hash DIFFERENTLY. Previously they collided, which false-flagged

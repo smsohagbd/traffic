@@ -38,12 +38,28 @@ export async function computeCompositeFingerprintHash(
 }
 
 /**
+ * True when the browser randomizes its canvas/WebGL/audio/font fingerprints every load
+ * (iOS Advanced Fingerprinting Protection, Brave farbling, anti-detect spoofing).
+ *
+ * For these browsers the render-based entropy cannot be used to tell devices apart, so the
+ * stable device hash falls back to coarse hardware signals — which are shared by every
+ * device of the same model (collisions!). Callers use this flag to know that the device
+ * hash is NOT reliable for 24h repeat detection on this visit and must rely on IP instead.
+ */
+export function isFingerprintRandomized(client: ClientFingerprintPayload | null): boolean {
+  if (!client) return false;
+  const g = client.graphics;
+  return Boolean(g.canvasNoiseDetected || g.canvasSeededNoise || g.webglNoiseDetected);
+}
+
+/**
  * Stable device hash for 24h repeat/cap detection.
  *
- * Deliberately excludes canvas / WebGL / audio / font hashes and mathHash, because those are
- * randomized per load on Safari and many mobile browsers (privacy noise). Including them made
- * the same physical device hash differently every visit, so the per-device 24h cap never
- * triggered. This uses only stable navigator/screen/timezone signals.
+ * Uses coarse, stable navigator/screen/timezone signals PLUS per-device render entropy
+ * (canvas/WebGL/audio/fonts) when the browser is NOT randomizing them. When the browser
+ * randomizes (Safari/Brave), the render entropy is dropped so the same device stays stable
+ * across reloads — but the resulting hash then only reflects the device *model*, so it is
+ * not safe for cross-user repeat detection. Use {@link isFingerprintRandomized} to gate that.
  */
 export async function computeStableDeviceHash(
   client: ClientFingerprintPayload | null
@@ -123,6 +139,13 @@ export async function checkRecent24hRepeat(
     redirectSlug?: string | null;
     maxAllowedHits?: number;
     skipCrossIpDeviceMatch?: boolean;
+    /**
+     * Whether the device hash can be trusted to identify a physical device. Set false for
+     * browsers that randomize fingerprints (Safari/Brave), where the device hash collapses
+     * to the device *model* and would false-match every same-model visitor. When false,
+     * repeat detection relies on IP only — the device hash is still stored for analytics.
+     */
+    deviceReliable?: boolean;
     nowMs?: number;
   }
 ): Promise<{
@@ -138,6 +161,7 @@ export async function checkRecent24hRepeat(
     redirectSlug,
     maxAllowedHits = 1,
     skipCrossIpDeviceMatch = false,
+    deviceReliable = true,
     nowMs = Date.now(),
   } = options;
   const cutoff = nowMs - REPEAT_24H_WINDOW_MS;
@@ -160,7 +184,10 @@ export async function checkRecent24hRepeat(
         )
         .bind(ipAddress, cutoff);
 
-  const checkDevice = Boolean(deviceHash && !skipCrossIpDeviceMatch);
+  // Only trust the device hash when the browser is not randomizing fingerprints. Noisy
+  // browsers (Safari/Brave) hash to the device model, so matching on it would flag every
+  // same-model visitor as a repeat — there we rely on IP alone.
+  const checkDevice = Boolean(deviceHash && deviceReliable && !skipCrossIpDeviceMatch);
   const fpQuery = checkDevice
     ? slug
       ? db
