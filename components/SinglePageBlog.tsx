@@ -25,6 +25,7 @@ export function SinglePageBlog({
   customHeadCode = "",
   focusedSlug,
   passiveLogSlug,
+  contactEmail = "editorial@example.com",
 }: {
   categories: BlogCategory[];
   posts: BlogPost[];
@@ -32,6 +33,7 @@ export function SinglePageBlog({
   customHeadCode?: string;
   focusedSlug?: string;
   passiveLogSlug?: string;
+  contactEmail?: string;
 }) {
   const headTags = parseCustomHeadTags(customHeadCode);
   const featured =
@@ -294,7 +296,7 @@ export function SinglePageBlog({
             <h2 className="text-lg font-bold text-slate-900">Contact Editorial</h2>
             <p className="text-sm leading-relaxed text-slate-600">
               Questions, technical corrections, or partnership inquiries can be sent to{" "}
-              <span className="font-mono text-slate-800">editorial@cashpilotshub.com</span>{" "}
+              <span className="font-mono text-slate-800">{contactEmail}</span>{" "}
               (typical response within 1–2 business days).
             </p>
           </div>

@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { getRequestExecutionContext } from "vinext/shims/request-context";
 import { extractCloudflareRequestMeta } from "@/lib/cf-request";
 import { enrichIpAndCacheInBackground, resolveFastIpIntelligence } from "@/lib/ip-intel";
@@ -22,7 +22,7 @@ export async function GET(request: Request) {
 
   const recordNoScriptHit = async () => {
     try {
-      const cfMeta = extractCloudflareRequestMeta(request);
+      const cfMeta = await extractCloudflareRequestMeta(request);
       const { intel: ipIntel, cacheHit } = await resolveFastIpIntelligence(cfMeta, workerEnv.DB);
       const tzAnalysis = analyzeTimezoneConsistency(null, null, ipIntel.timezone ?? cfMeta.timezone);
       const assessment = evaluateTrafficTrust({

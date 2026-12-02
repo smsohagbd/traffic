@@ -85,6 +85,12 @@ export interface IpIntelResult {
   asOrg: string | null;
   timezone: string | null;
   countryCode: string | null;
+  /**
+   * True when the ASN/org matched a known datacenter/VPN/mobile/residential/business pattern
+   * in the local dataset. False = "unknown ASN" classified as residential by fallback, which
+   * may hide a novel hosting/proxy network — candidates for an ip-api hybrid check.
+   */
+  isKnownAsn?: boolean;
   raw?: Record<string, unknown> | null;
 }
 
@@ -104,6 +110,8 @@ export interface ClientFingerprintPayload {
   visitId?: string;
   redirectSlug?: string;
   passiveOnly?: boolean;
+  /** True when the visitor clicked the Funnel Ad 1 pre-lander (fingerprint gathered on click). */
+  landerClick?: boolean;
   landingUrl: string;
   path: string;
   referrer: string;
@@ -389,10 +397,12 @@ export interface RedirectSettings {
   stripIncomingParams: boolean;
   customTagParams: string;
   customHeadCode?: string;
+  /** When true, skip all third-party IP API calls and use free Cloudflare signals only. */
+  cfOnlyMode: boolean;
   updatedAt: number;
 }
 
-export type LinkFunnelMode = "blog_prelander" | "direct_clean";
+export type LinkFunnelMode = "blog_prelander" | "direct_clean" | "ad1_lander";
 
 export interface RedirectLink {
   id: string;

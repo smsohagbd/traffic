@@ -36,6 +36,8 @@ const DATACENTER_ORG_PATTERNS = [
 
 const VPN_PROXY_ORG_PATTERNS = [
   /\b(nordvpn|mullvad|proton\s*vpn|surfshark|expressvpn|private\s*internet\s*access|cyberghost|windscribe|ipvanish|vyprvpn|tunnelbear|hidemyass|tefincom|31173\s*services|zscaler|bright\s*data|luminati|oxylabs|smartproxy|geosurf|soax|iproyal|packetstream|proxy|vpn|tor\s*exit|anonymizer)\b/i,
+  // More commercial VPN / proxy / residential-proxy brands & generic tunnel words
+  /\b(hotspot\s*shield|hide\.me|perfect\s*privacy|airvpn|ivpn|purevpn|kaspersky\s*secure|avast\s*secureline|norton\s*vpn|torguard|azirevpn|ovpn|privatevpn|fastestvpn|slickvpn|ivacy|zenmate|hola\s*vpn|betternet|touchvpn|speedify|psiphon|warp|cloudflare\s*warp|1\.1\.1\.1\s*warp|getflix|smart\s*dns|dns4me|unlocator|residential\s*proxy|datacenter\s*proxy|rotating\s*proxy|proxy\s*pool|socks5|http\s*proxy|socks\s*proxy|openvpn|wireguard|shadowsocks|vmess|vless|trojan\s*proxy|exit\s*node|relay\s*node|anonymi[sz]er|unblocker|vpn\s*service|vpn\s*provider)\b/i,
 ];
 
 const MOBILE_CARRIER_PATTERNS = [
@@ -87,6 +89,17 @@ export function classifyFromAsnAndOrg(
   const isMobileCarrier = !isDatacenter && isMobileOrg;
   const isResidential = !isDatacenter && !isMobileCarrier && isResOrg;
 
+  // "known" = matched a concrete local pattern (datacenter/VPN/mobile/residential/business)
+  // rather than falling back to "any org -> residential".
+  const isKnownAsn =
+    Boolean(knownVpn) ||
+    Boolean(knownDc) ||
+    isVpnOrg ||
+    isDcOrg ||
+    isMobileOrg ||
+    isResOrg ||
+    isEduBiz;
+
   let ipType: IpType = "unknown";
   if (isVpn) ipType = "vpn";
   else if (isDatacenter) ipType = "datacenter";
@@ -110,6 +123,7 @@ export function classifyFromAsnAndOrg(
     asOrg: org || null,
     timezone,
     countryCode,
+    isKnownAsn,
   };
 }
 
@@ -215,20 +229,74 @@ export async function resolveFastIpIntelligence(
 }
 
 /**
+ * Hybrid IP resolution used in "cf-only" mode.
+ *
+ * - Known ASN (local datacenter/VPN/mobile/residential/business pattern): return instantly,
+ *   NO third-party API call (the vast majority of traffic).
+ * - Unknown ASN (the risky "any org -> residential" fallback that can hide novel hosting/proxy
+ *   networks): consult ip-api.com ONCE (bounded + cached in ip_intel_cache for 7 days) to catch
+ *   what the local dataset would otherwise misclassify as residential.
+ *
+ * Callers must treat this as best-effort and keep it off the redirect critical path where possible.
+ */
+export async function resolveHybridIpIntelligence(
+  cfMeta: CloudflareRequestMeta,
+  db?: D1Database,
+  options?: { timeoutMs?: number }
+): Promise<FastIpResolution> {
+  const base = await resolveFastIpIntelligence(cfMeta, db);
+
+  // Only spend an API call on unknowns that we can't classify locally.
+  const shouldCheck =
+    !base.cacheHit &&
+    base.intel.isKnownAsn === false &&
+    !isPrivateOrLoopbackIp(cfMeta.ipAddress);
+
+  if (!shouldCheck) return base;
+
+  const timeoutMs = options?.timeoutMs ?? 250;
+  try {
+    const remotePromise = fetchIpApiCom(cfMeta.ipAddress);
+    const remote = await Promise.race([
+      remotePromise,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+    if (!remote) return base;
+
+    const merged = mergeWithLocal(remote, base.intel);
+    if (db) {
+      // Persist so the same unknown IP is not re-checked for 7 days.
+      await upsertIpIntelCache(db, cfMeta.ipAddress, merged, remote.raw).catch(() => {});
+    }
+    return { intel: merged, cacheHit: false };
+  } catch {
+    return base;
+  }
+}
+
+/**
  * Background third-party IP enrichment (ipapi.is + ip-api.com in parallel, optional Radar API fallback)
  * designed to run inside ctx.waitUntil() after the HTTP response or bounded inline race.
  */
 export async function enrichIpAndCacheInBackground(
   cfMeta: CloudflareRequestMeta,
   db?: D1Database,
-  options?: { ipapiIsKey?: string; radarToken?: string }
+  options?: {
+    ipapiIsKey?: string;
+    radarToken?: string;
+    /** Result already resolved inline; skip the redundant (paid) ipapi.is call. */
+    preResolvedIpApiIs?: IpIntelResult | null;
+  }
 ): Promise<IpIntelResult | null> {
   const ip = cfMeta.ipAddress;
   if (isPrivateOrLoopbackIp(ip)) return null;
 
   const local = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+  const ipApiIsPromise = options?.preResolvedIpApiIs
+    ? Promise.resolve(options.preResolvedIpApiIs)
+    : fetchIpApiIs(ip, options?.ipapiIsKey);
   const [ipApiIsSettled, ipApiComSettled] = await Promise.allSettled([
-    fetchIpApiIs(ip, options?.ipapiIsKey),
+    ipApiIsPromise,
     fetchIpApiCom(ip),
   ]);
 
@@ -246,55 +314,64 @@ export async function enrichIpAndCacheInBackground(
   const merged = mergeWithLocal(remote, local);
 
   if (db) {
-    await db
-      .prepare(
-        `INSERT INTO ip_intel_cache (
-          ip, fetched_at, source, ip_type, is_datacenter, is_residential,
-          is_mobile, is_vpn, is_proxy, is_tor, is_crawler, provider_name,
-          asn, as_org, timezone, country_code, raw_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(ip) DO UPDATE SET
-          fetched_at = excluded.fetched_at,
-          source = excluded.source,
-          ip_type = excluded.ip_type,
-          is_datacenter = excluded.is_datacenter,
-          is_residential = excluded.is_residential,
-          is_mobile = excluded.is_mobile,
-          is_vpn = excluded.is_vpn,
-          is_proxy = excluded.is_proxy,
-          is_tor = excluded.is_tor,
-          is_crawler = excluded.is_crawler,
-          provider_name = excluded.provider_name,
-          asn = excluded.asn,
-          as_org = excluded.as_org,
-          timezone = excluded.timezone,
-          country_code = excluded.country_code,
-          raw_json = excluded.raw_json`
-      )
-      .bind(
-        ip,
-        Date.now(),
-        merged.source,
-        merged.ipType,
-        merged.isDatacenter ? 1 : 0,
-        merged.isResidential ? 1 : 0,
-        merged.isMobileCarrier ? 1 : 0,
-        merged.isVpn ? 1 : 0,
-        merged.isProxy ? 1 : 0,
-        merged.isTor ? 1 : 0,
-        merged.isCrawler ? 1 : 0,
-        merged.providerName,
-        merged.asn,
-        merged.asOrg,
-        merged.timezone,
-        merged.countryCode,
-        remote.raw ? JSON.stringify(remote.raw) : null
-      )
-      .run()
-      .catch(() => {});
+    await upsertIpIntelCache(db, ip, merged, remote.raw).catch(() => {});
   }
 
   return merged;
+}
+
+/** Upserts a resolved IP intel row into the 7-day D1 cache. */
+async function upsertIpIntelCache(
+  db: D1Database,
+  ip: string,
+  merged: IpIntelResult,
+  raw: Record<string, unknown> | null | undefined
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO ip_intel_cache (
+        ip, fetched_at, source, ip_type, is_datacenter, is_residential,
+        is_mobile, is_vpn, is_proxy, is_tor, is_crawler, provider_name,
+        asn, as_org, timezone, country_code, raw_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(ip) DO UPDATE SET
+        fetched_at = excluded.fetched_at,
+        source = excluded.source,
+        ip_type = excluded.ip_type,
+        is_datacenter = excluded.is_datacenter,
+        is_residential = excluded.is_residential,
+        is_mobile = excluded.is_mobile,
+        is_vpn = excluded.is_vpn,
+        is_proxy = excluded.is_proxy,
+        is_tor = excluded.is_tor,
+        is_crawler = excluded.is_crawler,
+        provider_name = excluded.provider_name,
+        asn = excluded.asn,
+        as_org = excluded.as_org,
+        timezone = excluded.timezone,
+        country_code = excluded.country_code,
+        raw_json = excluded.raw_json`
+    )
+    .bind(
+      ip,
+      Date.now(),
+      merged.source,
+      merged.ipType,
+      merged.isDatacenter ? 1 : 0,
+      merged.isResidential ? 1 : 0,
+      merged.isMobileCarrier ? 1 : 0,
+      merged.isVpn ? 1 : 0,
+      merged.isProxy ? 1 : 0,
+      merged.isTor ? 1 : 0,
+      merged.isCrawler ? 1 : 0,
+      merged.providerName,
+      merged.asn,
+      merged.asOrg,
+      merged.timezone,
+      merged.countryCode,
+      raw ? JSON.stringify(raw) : null
+    )
+    .run();
 }
 
 export async function resolveIpIntelligence(
@@ -393,6 +470,9 @@ function mergeWithLocal(remote: IpIntelResult, local: IpIntelResult): IpIntelRes
     asOrg: remote.asOrg ?? local.asOrg,
     timezone: remote.timezone ?? local.timezone,
     countryCode: remote.countryCode ?? local.countryCode,
+    // Once a remote/API result is merged, the ASN is effectively resolved, so treat it as
+    // "known" to avoid re-querying the API on every subsequent visit.
+    isKnownAsn: true,
     raw: remote.raw,
   };
 }

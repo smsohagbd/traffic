@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { isAdminAuthenticated } from "@/lib/auth";
 import { listVisitsAndStats } from "@/lib/visits-db";
 
@@ -52,6 +52,7 @@ export async function GET(request: Request) {
     search,
     limit,
     offset,
+    selfHost: url.hostname,
   });
 
   if (exportFormat === "csv") {

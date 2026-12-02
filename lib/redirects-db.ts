@@ -6,6 +6,7 @@ import type {
   RootGateMode,
   TrustAssessment,
 } from "./types";
+import { buildSelfReferrerCondition } from "./self-referrer.ts";
 
 const SLUG_CHARS = "abcdefghjkmnpqrstuvwxyz23456789";
 
@@ -219,6 +220,7 @@ interface RedirectSettingsRow {
   strip_incoming_params?: number | null;
   custom_tag_params?: string | null;
   custom_head_code?: string | null;
+  cf_only_mode?: number | null;
   updated_at: number;
 }
 
@@ -252,6 +254,7 @@ export async function getRedirectSettings(db: D1Database): Promise<RedirectSetti
       stripIncomingParams: true,
       customTagParams: "",
       customHeadCode: "",
+      cfOnlyMode: true,
       updatedAt: 0,
     };
     cachedSettings = { expiresAt: now + REDIRECT_CONFIG_CACHE_TTL_MS, value: fallback };
@@ -281,6 +284,10 @@ export async function getRedirectSettings(db: D1Database): Promise<RedirectSetti
     stripIncomingParams: stripIncoming,
     customTagParams: row.custom_tag_params ?? "",
     customHeadCode: row.custom_head_code ?? "",
+    cfOnlyMode:
+      row.cf_only_mode !== undefined && row.cf_only_mode !== null
+        ? Boolean(row.cf_only_mode)
+        : true,
     updatedAt: Number(row.updated_at ?? 0),
   };
   cachedSettings = { expiresAt: now + REDIRECT_CONFIG_CACHE_TTL_MS, value: parsed };
@@ -372,6 +379,9 @@ export async function updateRedirectSettings(
       ? patch.customHeadCode.trim().slice(0, 32_000)
       : (current.customHeadCode ?? "");
 
+  const nextCfOnlyMode =
+    typeof patch.cfOnlyMode === "boolean" ? patch.cfOnlyMode : current.cfOnlyMode;
+
   const now = Date.now();
   await db
     .prepare(
@@ -379,8 +389,8 @@ export async function updateRedirectSettings(
         id, global_enabled, main_redirect_enabled, main_target_url,
         min_trust_score, require_real_human, preserve_query_params,
         root_gate_mode, bot_fallback_url, repeat_24h_enabled, repeat_24h_limit, repeat_24h_url,
-        strip_incoming_params, custom_tag_params, custom_head_code, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        strip_incoming_params, custom_tag_params, custom_head_code, cf_only_mode, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         global_enabled = excluded.global_enabled,
         main_redirect_enabled = excluded.main_redirect_enabled,
@@ -396,6 +406,7 @@ export async function updateRedirectSettings(
         strip_incoming_params = excluded.strip_incoming_params,
         custom_tag_params = excluded.custom_tag_params,
         custom_head_code = excluded.custom_head_code,
+        cf_only_mode = excluded.cf_only_mode,
         updated_at = excluded.updated_at`
     )
     .bind(
@@ -413,6 +424,7 @@ export async function updateRedirectSettings(
       nextStripIncoming ? 1 : 0,
       nextCustomTags,
       nextCustomHeadCode,
+      nextCfOnlyMode ? 1 : 0,
       now
     )
     .run();
@@ -432,6 +444,7 @@ export async function updateRedirectSettings(
     stripIncomingParams: nextStripIncoming,
     customTagParams: nextCustomTags,
     customHeadCode: nextCustomHeadCode,
+    cfOnlyMode: nextCfOnlyMode,
     updatedAt: now,
   };
 }
@@ -447,7 +460,10 @@ function normalizeLinkRow(row: Partial<RedirectLink> & { id: string; slug: strin
     target_url_ca: row.target_url_ca ?? "",
     target_url_au: row.target_url_au ?? "",
     blog_post_slug: row.blog_post_slug || "top-ai",
-    funnel_mode: row.funnel_mode === "direct_clean" ? "direct_clean" : "blog_prelander",
+    funnel_mode:
+      row.funnel_mode === "direct_clean" || row.funnel_mode === "ad1_lander"
+        ? row.funnel_mode
+        : "blog_prelander",
     bot_fallback_url: row.bot_fallback_url ?? "/blog",
     repeat_24h_enabled:
       row.repeat_24h_enabled !== undefined && row.repeat_24h_enabled !== null
@@ -536,7 +552,11 @@ export async function createRedirectLink(
 ): Promise<RedirectLink> {
   cachedLinksBySlug.clear();
   const funnelMode: LinkFunnelMode =
-    input.funnelMode === "blog_prelander" ? "blog_prelander" : "direct_clean";
+    input.funnelMode === "blog_prelander"
+      ? "blog_prelander"
+      : input.funnelMode === "ad1_lander"
+        ? "ad1_lander"
+        : "direct_clean";
   const blogPostSlug = sanitizeSlug(input.blogPostSlug || "top-ai") || "top-ai";
   const target = (input.targetUrl ?? "").trim();
   const targetUrlUs = (input.targetUrlUs ?? "").trim();
@@ -544,7 +564,7 @@ export async function createRedirectLink(
   const targetUrlCa = (input.targetUrlCa ?? "").trim();
   const targetUrlAu = (input.targetUrlAu ?? "").trim();
 
-  if (funnelMode === "direct_clean") {
+  if (funnelMode === "direct_clean" || funnelMode === "ad1_lander") {
     if (!isSafeDestination(target)) {
       throw new Error("Target URL must start with http://, https://, or /path");
     }
@@ -769,7 +789,9 @@ export async function updateRedirectLink(
       ? sanitizeSlug(patch.blogPostSlug) || existing.blog_post_slug
       : existing.blog_post_slug;
   const nextFunnelMode: LinkFunnelMode =
-    patch.funnelMode === "direct_clean" || patch.funnelMode === "blog_prelander"
+    patch.funnelMode === "direct_clean" ||
+    patch.funnelMode === "blog_prelander" ||
+    patch.funnelMode === "ad1_lander"
       ? patch.funnelMode
       : existing.funnel_mode;
   const nextLabel =
@@ -878,9 +900,11 @@ export async function updateRedirectLink(
 
 export async function getRedirectLinkStats(
   db: D1Database,
-  rawSlug: string
+  rawSlug: string,
+  selfHost?: string | null
 ): Promise<RedirectLinkDetailStats> {
   const slug = sanitizeSlug(rawSlug);
+  const selfRef = buildSelfReferrerCondition(selfHost);
   const [summaryRow, websiteRes, referrerRes, routeRes, countryRes, recentRes] = await Promise.all([
     db
       .prepare(
@@ -931,9 +955,7 @@ export async function getRedirectLinkStats(
       .prepare(
         `SELECT
           CASE
-            WHEN referrer IS NULL OR referrer = ''
-              OR referrer LIKE 'https://cashpilotshub.com/%'
-              OR referrer LIKE 'https://popads-traffic-guard.%'
+            WHEN ${selfRef.fragment}
             THEN '(direct / no referrer)'
             ELSE referrer
           END AS referrer,
@@ -947,7 +969,7 @@ export async function getRedirectLinkStats(
          ORDER BY total DESC
          LIMIT 25`
       )
-      .bind(slug)
+      .bind(...selfRef.binds, slug)
       .all<{
         referrer: string;
         total: number;

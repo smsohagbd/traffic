@@ -1,8 +1,9 @@
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { getRequestExecutionContext } from "vinext/shims/request-context";
 import { updateVisitRedirectStatus } from "@/lib/visits-db";
 
 const ALLOWED_STATUSES = new Set([
+  "redirecting",
   "waiting_visible",
   "navigated",
   "clicked_fallback",
@@ -21,12 +22,17 @@ export async function POST(request: Request) {
       visitId?: unknown;
       status?: unknown;
       dwellMs?: unknown;
+      redirectStartedMs?: unknown;
     };
     const visitId = typeof body.visitId === "string" ? body.visitId : "";
     const status = typeof body.status === "string" ? body.status : "";
     const dwellMs =
       typeof body.dwellMs === "number" && Number.isFinite(body.dwellMs)
         ? body.dwellMs
+        : undefined;
+    const redirectStartedMs =
+      typeof body.redirectStartedMs === "number" && Number.isFinite(body.redirectStartedMs)
+        ? body.redirectStartedMs
         : undefined;
 
     if (!/^[a-zA-Z0-9_-]{8,64}$/.test(visitId) || !ALLOWED_STATUSES.has(status)) {
@@ -35,7 +41,7 @@ export async function POST(request: Request) {
 
     const workerEnv = env as unknown as Env;
     const ctx = getRequestExecutionContext();
-    const task = updateVisitRedirectStatus(workerEnv.DB, visitId, status, dwellMs);
+    const task = updateVisitRedirectStatus(workerEnv.DB, visitId, status, dwellMs, redirectStartedMs);
 
     if (ctx) ctx.waitUntil(task);
     else await task;

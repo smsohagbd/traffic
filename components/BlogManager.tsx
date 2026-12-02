@@ -222,10 +222,8 @@ export function BlogManager({
   };
 
   const copyPostUrl = async (postSlug: string) => {
-    const base =
-      origin && /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(origin)
-        ? origin
-        : "https://cashpilotshub.com";
+    // Domain-agnostic: use whatever host the admin is served from.
+    const base = origin || "";
     try {
       await navigator.clipboard.writeText(`${base}/#${postSlug}`);
       setCopiedSlug(postSlug);

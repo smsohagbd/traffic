@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { renderSinglePageSite } from "@/components/SinglePageServer";
 import { isReservedPostSlug, sanitizePostSlug } from "@/lib/blog-db";
 

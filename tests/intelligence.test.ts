@@ -15,8 +15,10 @@ import {
   sanitizeSlug,
 } from "../lib/redirects-db.ts";
 import { isReservedPostSlug, normalizeCtaButtonsInput } from "../lib/blog-db.ts";
+import { computeCompositeFingerprintHash, computeStableDeviceHash } from "../lib/visits-db.ts";
 import { parseCustomHeadTags } from "../lib/head-tags.ts";
 import { buildFastGateHtml } from "../lib/fast-gate-html.ts";
+import { buildLanderHtml } from "../lib/lander-html.ts";
 import type { ClientFingerprintPayload, CloudflareRequestMeta } from "../lib/types.ts";
 
 function makeCfMeta(overrides: Partial<CloudflareRequestMeta> = {}): CloudflareRequestMeta {
@@ -194,6 +196,23 @@ test("ASN classifier identifies datacenter, VPN, and mobile residential networks
   assert.equal(gp.isResidential, true);
   assert.equal(gp.isMobileCarrier, true);
   assert.equal(gp.ipType, "mobile");
+
+  // Known patterns are flagged so cf-only mode skips the ip-api hybrid check.
+  assert.equal(aws.isKnownAsn, true);
+  assert.equal(nord.isKnownAsn, true);
+  assert.equal(gp.isKnownAsn, true);
+});
+
+test("Hybrid classifier flags unknown ASNs (ip-api candidates) vs known ISPs", () => {
+  // Random unknown org matching no local pattern -> residential fallback but NOT known,
+  // so the collect route will do a cached ip-api.com check for it.
+  const unknown = classifyFromAsnAndOrg(999999, "Some Opaque Network Operator", "US", "America/New_York");
+  assert.equal(unknown.ipType, "residential");
+  assert.equal(unknown.isKnownAsn, false);
+
+  // A recognised residential ISP is known -> no API call needed.
+  const known = classifyFromAsnAndOrg(7922, "Comcast Cable Communications, LLC", "US", "America/New_York");
+  assert.equal(known.isKnownAsn, true);
 });
 
 test("Timezone analyzer checks exact match, aliases, mismatches, and JS API spoofing", () => {
@@ -239,6 +258,42 @@ test("Scorer gives real iPhone on mobile network a high REAL_HUMAN score", () =>
 
   assert.equal(res.verdict, "REAL_HUMAN");
   assert.ok(res.trustScore >= 90, `Expected >=90, got ${res.trustScore}`);
+});
+
+test("Scorer blocks automation on a REAL residential ISP IP (known ISP is not a free pass)", () => {
+  // Grameenphone cellular ASN -> classified residential/mobile (known ISP, no ip-api needed),
+  // but the browser is clearly automated -> must NOT be treated as REAL_HUMAN.
+  const cfMeta = makeCfMeta({
+    ipAddress: "103.108.50.10",
+    asn: 24389,
+    asOrganization: "Grameenphone Ltd.",
+    country: "BD",
+    timezone: "Asia/Dhaka",
+  });
+  const ipIntel = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+  assert.equal(ipIntel.isResidential, true);
+  assert.equal(ipIntel.isKnownAsn, true);
+
+  const client = makeClient({
+    navigator: { ...makeClient().navigator, webdriver: true },
+    automation: { ...makeClient().automation, headlessIndicators: ["__playwright__binding__"] },
+  });
+  const tzAnalysis = analyzeTimezoneConsistency(client.timezone.iana, client.timezone.offsetMinutes, cfMeta.timezone);
+  const langMatch = checkLanguageCountryMatch(client.navigator.languages, cfMeta.country);
+
+  const res = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis,
+    languageCountryMatch: langMatch,
+    client,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+
+  assert.notEqual(res.verdict, "REAL_HUMAN");
+  assert.equal(res.verdict, "LIKELY_FAKE_BOT");
+  assert.ok(res.trustScore <= 24, `Expected bot cap <=24, got ${res.trustScore}`);
 });
 
 test("Scorer catches headless bot on datacenter IP with timezone mismatch and canvas noise", () => {
@@ -458,6 +513,7 @@ test("Redirect helpers validate URLs, sanitize slugs, preserve params, and block
     repeat24hUrl: "/blog",
     stripIncomingParams: true,
     customTagParams: "",
+    cfOnlyMode: true,
     updatedAt: 0,
   };
   assert.equal(
@@ -777,6 +833,59 @@ test("Fast HTML gate renders lightweight standalone gate without Next.js chunks"
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch && scriptMatch[1], "Expected inline script block");
   assert.doesNotThrow(() => new Function(scriptMatch[1]));
+});
+
+test("Funnel Ad 1 pre-lander is static, cacheable and checks on click", () => {
+  const html = buildLanderHtml("xu528p", "/blog");
+  assert.ok(html.length < 18_000, `Expected compact <18KB HTML, got ${html.length}`);
+  assert.ok(html.includes('content="strict-origin-when-cross-origin"'));
+  assert.ok(html.includes("Are You 18 or Older?"));
+  assert.ok(html.includes('"xu528p"'));
+  assert.ok(html.includes('"/blog"'));
+  assert.ok(html.includes("landerClick:true"));
+  assert.ok(html.includes("/api/collect"));
+  assert.ok(!html.includes("/_next/static/"));
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1], "Expected inline script block");
+  assert.doesNotThrow(() => new Function(scriptMatch[1]));
+});
+
+test("Stable device hash ignores randomized canvas/audio noise so 24h cap works on mobile", async () => {
+  const base = makeClient();
+  const noisy = makeClient({
+    graphics: {
+      ...base.graphics,
+      canvasHash: "different-random-canvas-123",
+      canvasNoiseDetected: true,
+      webglHash: "different-random-webgl",
+    },
+    audio: { ...base.audio, audioHash: "different-random-audio" },
+    fonts: { ...base.fonts, hash: "different-random-fonts" },
+  });
+
+  assert.equal(
+    await computeStableDeviceHash(base),
+    await computeStableDeviceHash(noisy),
+    "device hash must stay stable despite canvas/audio/font noise"
+  );
+
+  // Composite fingerprint hash may legitimately differ under noise (it is for signal richness),
+  // but must still be a stable value for the same input.
+  assert.equal(
+    await computeCompositeFingerprintHash(base),
+    await computeCompositeFingerprintHash(base)
+  );
+
+  // A genuinely different device should produce a different stable hash.
+  const otherDevice = makeClient({
+    screen: { ...base.screen, width: 1280, height: 800, devicePixelRatio: 1 },
+    navigator: { ...base.navigator, platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131 Safari/537.36" },
+  });
+  assert.notEqual(
+    await computeStableDeviceHash(base),
+    await computeStableDeviceHash(otherDevice),
+    "different devices must hash differently"
+  );
 });
 
 test("Windows Desktop Chrome background popunder with outerWidth=0 passes as REAL_HUMAN", () => {

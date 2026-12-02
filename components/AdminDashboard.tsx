@@ -40,6 +40,8 @@ interface TopWebsite {
   website_id: string;
   total: number;
   real_human: number;
+  bot?: number;
+  human_pct?: number;
   dc_vpn: number;
   avg_score: number;
 }
@@ -59,14 +61,22 @@ interface TopReferrer {
   avg_score: number;
 }
 
-function formatReferrerHost(raw?: string | null): string | null {
+// Self-host check is domain-agnostic: compare against the host the admin is served from.
+function isSelfHost(host: string, selfHost?: string | null): boolean {
+  if (!selfHost) return false;
+  const a = host.toLowerCase().replace(/^www\./, "");
+  const b = selfHost.toLowerCase().replace(/^www\./, "");
+  return a === b;
+}
+
+function formatReferrerHost(raw?: string | null, selfHost?: string | null): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed === "(direct / no referrer)") return null;
   try {
     const u = new URL(trimmed);
     const host = u.hostname.toLowerCase();
-    if (host === "cashpilotshub.com" || host.endsWith(".cashpilotshub.com") || host.includes("popads-traffic-guard")) {
+    if (isSelfHost(host, selfHost)) {
       return null;
     }
     return u.pathname && u.pathname !== "/" ? `${host}${u.pathname}` : host;
@@ -180,11 +190,18 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
     }
   }, []);
 
+  // Host of the current site, used to detect self-referrals without a hardcoded domain.
+  const selfHost = useMemo(() => {
+    try {
+      return origin ? new URL(origin).hostname : "";
+    } catch {
+      return "";
+    }
+  }, [origin]);
+
   const popadsTemplateUrl = useMemo(() => {
-    const base =
-      origin && /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(origin)
-        ? origin
-        : "https://cashpilotshub.com";
+    // Domain-agnostic: use whatever host the admin is served from.
+    const base = origin || "";
     return `${base}/?utm_source=popads&website_id=[WEBSITEID]&bid=[BID]&quality=[QUALITY]&country=[COUNTRY]&category=[CATEGORY]&campaign=[CAMPAIGNID]`;
   }, [origin]);
 
@@ -211,7 +228,11 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
         setAuthenticated(false);
         return;
       }
-      if (!res.ok) return;
+      if (!res.ok) {
+        setActionToast(`Failed to load visits (HTTP ${res.status}). Retrying may help.`);
+        window.setTimeout(() => setActionToast(null), 4000);
+        return;
+      }
       const data = (await res.json()) as {
         visits?: VisitRecord[];
         pagination?: PaginationMeta;
@@ -710,20 +731,33 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
                       <th className="pb-2">Website ID</th>
                       <th className="pb-2 text-right">Hits</th>
                       <th className="pb-2 text-right">Human</th>
+                      <th className="pb-2 text-right">Bot</th>
+                      <th className="pb-2 text-right">Human %</th>
                       <th className="pb-2 text-right">DC/VPN</th>
                       <th className="pb-2 text-right">Avg Score</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
-                    {topWebsites.map((w) => (
-                      <tr key={w.website_id}>
-                        <td className="py-1.5 font-mono text-slate-200">{w.website_id}</td>
-                        <td className="py-1.5 text-right font-mono">{w.total}</td>
-                        <td className="py-1.5 text-right font-mono text-emerald-400">{w.real_human}</td>
-                        <td className="py-1.5 text-right font-mono text-amber-300">{w.dc_vpn}</td>
-                        <td className="py-1.5 text-right font-mono font-semibold text-white">{w.avg_score}</td>
-                      </tr>
-                    ))}
+                    {topWebsites.map((w) => {
+                      const pct = typeof w.human_pct === "number" ? w.human_pct : 0;
+                      return (
+                        <tr key={w.website_id}>
+                          <td className="py-1.5 font-mono text-slate-200">{w.website_id}</td>
+                          <td className="py-1.5 text-right font-mono">{w.total}</td>
+                          <td className="py-1.5 text-right font-mono text-emerald-400">{w.real_human}</td>
+                          <td className="py-1.5 text-right font-mono text-rose-300">{w.bot ?? 0}</td>
+                          <td
+                            className={`py-1.5 text-right font-mono font-semibold ${
+                              pct >= 60 ? "text-emerald-400" : pct >= 30 ? "text-amber-300" : "text-rose-400"
+                            }`}
+                          >
+                            {pct}%
+                          </td>
+                          <td className="py-1.5 text-right font-mono text-amber-300">{w.dc_vpn}</td>
+                          <td className="py-1.5 text-right font-mono font-semibold text-white">{w.avg_score}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -791,7 +825,7 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
                   {topReferrers.map((r) => {
-                    const label = formatReferrerHost(r.referrer) ?? r.referrer;
+                    const label = formatReferrerHost(r.referrer, selfHost) ?? r.referrer;
                     const active = referrerFilter === r.referrer;
                     return (
                       <tr
@@ -901,6 +935,7 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
             <option value="repeat_24h_rule">24h Repeat Rule</option>
             <option value="bot_fallback_rule">Bot Fallback Rule</option>
             <option value="passive_blog">Blog Read (No Redirect)</option>
+            <option value="lander_entry">Lander View (Pre-Click)</option>
             <option value="blocked_stay">Blocked (Stayed)</option>
           </select>
 
@@ -954,7 +989,7 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
               }}
               className="rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 py-2 font-mono text-xs text-cyan-200"
             >
-              Site: {formatReferrerHost(referrerFilter) ?? referrerFilter} ✕
+              Site: {formatReferrerHost(referrerFilter, selfHost) ?? referrerFilter} ✕
             </button>
           )}
 
@@ -1136,12 +1171,12 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
                           <div className="font-mono text-[10px] text-slate-400">
                             {v.popads_website_id ? `site:${v.popads_website_id}` : v.utm_source || "direct"}
                           </div>
-                          {formatReferrerHost(v.referrer) && (
+                          {formatReferrerHost(v.referrer, selfHost) && (
                             <div
                               className="mt-0.5 max-w-[180px] truncate font-mono text-[10px] text-cyan-300"
                               title={v.referrer || undefined}
                             >
-                              from: {formatReferrerHost(v.referrer)}
+                              from: {formatReferrerHost(v.referrer, selfHost)}
                             </div>
                           )}
                           {v.redirect_slug && (
@@ -1162,6 +1197,11 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
                           {v.route_decision === "passive_blog" && (
                             <span className="mt-1 inline-block rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
                               BLOG READ
+                            </span>
+                          )}
+                          {v.route_decision === "lander_entry" && (
+                            <span className="mt-1 inline-block rounded border border-fuchsia-500/40 bg-fuchsia-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-fuchsia-300">
+                              LANDER VIEW
                             </span>
                           )}
                           {v.redirected_to &&

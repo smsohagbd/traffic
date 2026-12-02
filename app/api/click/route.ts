@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { getRequestExecutionContext } from "vinext/shims/request-context";
 import { recordPostCtaClick, sanitizePostSlug } from "@/lib/blog-db";
 

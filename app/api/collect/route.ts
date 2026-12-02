@@ -1,10 +1,11 @@
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { getRequestExecutionContext } from "vinext/shims/request-context";
 import { extractCloudflareRequestMeta } from "@/lib/cf-request";
 import {
   enrichIpAndCacheInBackground,
   fetchFastKeyedIpIntel,
   resolveFastIpIntelligence,
+  resolveHybridIpIntelligence,
 } from "@/lib/ip-intel";
 import { analyzeTimezoneConsistency, checkLanguageCountryMatch } from "@/lib/timezone-scoring";
 import { evaluateTrafficTrust } from "@/lib/scorer";
@@ -20,6 +21,7 @@ import {
 import {
   checkRecent24hRepeat,
   computeCompositeFingerprintHash,
+  computeStableDeviceHash,
   countRepeatFingerprint,
   saveVisitRecord,
   updateVisitWithRemoteIpIntel,
@@ -52,7 +54,8 @@ export async function POST(request: Request) {
 
     const client = JSON.parse(rawText) as ClientFingerprintPayload;
     const passiveOnly = Boolean(client.passiveOnly);
-    const cfMeta = extractCloudflareRequestMeta(request);
+    const isLanderClick = Boolean(client.landerClick);
+    const cfMeta = await extractCloudflareRequestMeta(request);
     const requestOrigin = new URL(request.url).origin;
     const workerEnv = env as unknown as Env & {
       IPAPI_IS_KEY?: string;
@@ -61,17 +64,22 @@ export async function POST(request: Request) {
 
     const rawSlug = typeof client.redirectSlug === "string" ? sanitizeSlug(client.redirectSlug) : "";
 
-    const [fastIp, settings, link, fingerprintHash] = await Promise.all([
+    // Compute the (network-free) fingerprint hash first so its repeat-count query can join
+    // the very first D1 wave instead of costing a separate sequential round trip.
+    const [fingerprintHash, deviceHash] = await Promise.all([
+      computeCompositeFingerprintHash(client),
+      computeStableDeviceHash(client),
+    ]);
+
+    const [fastIp, settings, link, repeatCount] = await Promise.all([
       resolveFastIpIntelligence(cfMeta, workerEnv.DB),
       getRedirectSettings(workerEnv.DB),
       rawSlug ? getRedirectLinkBySlug(workerEnv.DB, rawSlug) : Promise.resolve(null),
-      computeCompositeFingerprintHash(client),
+      countRepeatFingerprint(workerEnv.DB, fingerprintHash),
     ]);
 
     let ipIntel = fastIp.intel;
     let cacheHit = fastIp.cacheHit;
-
-    const repeatCount = await countRepeatFingerprint(workerEnv.DB, fingerprintHash);
 
     const evaluateCurrent = (intel: typeof ipIntel) => {
       const tzAnalysis = analyzeTimezoneConsistency(
@@ -117,7 +125,13 @@ export async function POST(request: Request) {
           primaryTargetUrl:
             link.funnel_mode === "blog_prelander"
               ? `/#${link.blog_post_slug || "top-ai"}`
-              : resolveGeoTargetUrl(link, ipIntel.countryCode ?? cfMeta.country),
+              : link.funnel_mode === "ad1_lander"
+                ? isLanderClick
+                  ? // Human who clicked the pre-lander -> the real offer URL (geo-resolved).
+                    resolveGeoTargetUrl(link, ipIntel.countryCode ?? cfMeta.country)
+                  : // Pre-lander itself (first entry) -> the cacheable lander page.
+                    `/lander/${link.slug}`
+                : resolveGeoTargetUrl(link, ipIntel.countryCode ?? cfMeta.country),
         }
       : {
           canEvaluate:
@@ -138,10 +152,11 @@ export async function POST(request: Request) {
       activeRules.canEvaluate && activeRules.repeat24hEnabled
         ? await checkRecent24hRepeat(workerEnv.DB, {
             ipAddress: cfMeta.ipAddress,
-            fingerprintHash,
+            deviceHash,
             redirectSlug: link ? link.slug : null,
             maxAllowedHits: activeRules.repeat24hLimit,
-            skipCrossIpDeviceMatch: assessment.parsedUa.osName === "iOS",
+            // With a stable device hash we can now cross-IP match on iOS too.
+            skipCrossIpDeviceMatch: false,
           })
         : {
             seenIp24h: false,
@@ -154,9 +169,11 @@ export async function POST(request: Request) {
     // Fast 180ms bounded inline check with keyed ipapi.is only; full dual ipapi.is + ip-api.com enrichment
     // always runs asynchronously in ctx.waitUntil so human redirects are never stalled by slower secondary APIs.
     let remoteResolvedInline = false;
+    const cfOnlyMode = settings.cfOnlyMode;
     if (
       activeRules.canEvaluate &&
       !cacheHit &&
+      !cfOnlyMode &&
       workerEnv.IPAPI_IS_KEY &&
       isVisitorAllowedWithRules(assessment, activeRules) &&
       !(activeRules.repeat24hEnabled && repeat24h.isRepeat24h)
@@ -169,8 +186,28 @@ export async function POST(request: Request) {
 
       if (fastRemote) {
         ipIntel = fastRemote;
+        remoteResolvedInline = true;
         ({ tzAnalysis, languageCountryMatch, assessment } = evaluateCurrent(ipIntel));
-        // Keep cacheHit=false so waitUntil still runs full dual ipapi.is+ip-api.com merge and persists cache
+        // Keep cacheHit=false so waitUntil still runs ip-api.com merge and persists cache,
+        // but skip the redundant second ipapi.is paid call (already resolved inline above).
+      }
+    }
+
+    // CF-only hybrid: for UNKNOWN ASNs (which the local dataset would otherwise classify as
+    // residential — hiding novel hosting/proxy networks), consult ip-api.com once (cached 7d).
+    // Known ASNs and cache hits never call the API, so the 45 req/min limit is barely touched.
+    if (
+      cfOnlyMode &&
+      activeRules.canEvaluate &&
+      !cacheHit &&
+      ipIntel.isKnownAsn === false &&
+      isVisitorAllowedWithRules(assessment, activeRules) &&
+      !(activeRules.repeat24hEnabled && repeat24h.isRepeat24h)
+    ) {
+      const hybrid = await resolveHybridIpIntelligence(cfMeta, workerEnv.DB, { timeoutMs: 250 });
+      if (hybrid.intel !== ipIntel) {
+        ipIntel = hybrid.intel;
+        ({ tzAnalysis, languageCountryMatch, assessment } = evaluateCurrent(ipIntel));
       }
     }
 
@@ -243,6 +280,7 @@ export async function POST(request: Request) {
     await saveVisitRecord(workerEnv.DB, {
       id: visitId,
       fingerprintHash,
+      deviceHash,
       cfMeta,
       ipIntel,
       tzAnalysis,
@@ -268,15 +306,24 @@ export async function POST(request: Request) {
       else await hitPromise;
     }
 
-    if (!cacheHit && !remoteResolvedInline && waitUntil) {
+    // CF-only mode: skip all third-party IP API calls (ip-api / ipapi.is) to protect the
+    // 45 req/min limit under high-volume traffic. Detection uses free Cloudflare signals only.
+    if (!cacheHit && !cfOnlyMode && waitUntil) {
       waitUntil(
         (async () => {
           try {
             const remoteIntel = await enrichIpAndCacheInBackground(cfMeta, workerEnv.DB, {
               ipapiIsKey: workerEnv.IPAPI_IS_KEY,
               radarToken: workerEnv.CLOUDFLARE_RADAR_API_TOKEN,
+              // Reuse the inline ipapi.is result so the paid API isn't called twice,
+              // while still merging ip-api.com + persisting the shared D1 cache.
+              preResolvedIpApiIs: remoteResolvedInline ? ipIntel : null,
             });
-            if (remoteIntel) {
+            // When the inline ipapi.is result was already resolved, saveVisitRecord persisted that
+            // rich intel on the row. Re-writing the full ~6KB raw JSON row would only duplicate it
+            // (a full row + index rewrite per visit). The background task still persists the shared
+            // IP cache above, so the next visit stays fast — we just skip the redundant visit UPDATE.
+            if (remoteIntel && !remoteResolvedInline) {
               await updateVisitWithRemoteIpIntel(workerEnv.DB, visitId, remoteIntel);
             }
           } catch {

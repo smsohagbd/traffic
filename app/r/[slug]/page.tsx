@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { getShortLinkMetadata, renderShortLinkRoute } from "@/components/ShortLinkRoute";
 
 export const dynamic = "force-dynamic";

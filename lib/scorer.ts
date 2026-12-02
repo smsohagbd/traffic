@@ -800,13 +800,27 @@ export function evaluateTrafficTrust(params: {
 
   // Hard caps for definitive bot/fake/datacenter verdicts so scores remain intuitive
   let trustScore = Math.round(Math.max(0, Math.min(100, weighted)));
+  // Behavioural automation signals that also catch bots running on real residential/cellular IPs:
+  // - iframe contentWindow mismatch (browser automation / injected context)
+  // - zero speech voices on a desktop-like environment (headless Chromium has no TTS voices)
+  // - CDP attached flag / tampered native prototypes already feed the spoof path below
+  const zeroSpeechVoices =
+    client != null &&
+    client.automation.speechVoicesCount === 0 &&
+    parsedUa.deviceType === "desktop";
+  const iframeMismatch = client?.automation.iframeContentWindowMismatch === true;
+  const cdpAttached = client?.automation.cdpAttached === true;
+
   const hasDefinitiveBot =
     !jsExecuted ||
     client?.navigator.webdriver ||
     (client?.automation.headlessIndicators.length ?? 0) > 0 ||
     BOT_UA_PATTERNS.some((p) => p.test(ua)) ||
     ipIntel.isCrawler ||
-    cfMeta.verifiedBot;
+    cfMeta.verifiedBot ||
+    zeroSpeechVoices ||
+    iframeMismatch ||
+    cdpAttached;
 
   const highDeviceOrFpFlags = flags.filter(
     (f) =>

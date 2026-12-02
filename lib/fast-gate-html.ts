@@ -41,6 +41,7 @@ a#ptg-fb{display:none;background:#0f172a;color:#fff;text-decoration:none;font-si
 var t0=performance.now();
 var slug=${JSON.stringify(slug || "")};
 var vid=(typeof crypto!=="undefined"&&crypto.randomUUID)?crypto.randomUUID():(Date.now()+"-"+Math.random().toString(36).slice(2,12));
+var redirectStartedAt=0;
 function hashStr(s){
   try{if(crypto&&crypto.subtle){return crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)).then(function(b){return Array.from(new Uint8Array(b),function(x){return x.toString(16).padStart(2,"0")}).join("").slice(0,24)})}}catch(e){}
   var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return Promise.resolve(("00000000"+(h>>>0).toString(16)).slice(-8));
@@ -92,13 +93,15 @@ function getFonts(){
   }catch(e){return Promise.resolve({detected:[],count:0,hash:null})}
 }
 function sendStatus(st){
-  var b=JSON.stringify({visitId:vid,status:st,dwellMs:Math.max(0,Math.round(performance.now()-t0))});
+  var b=JSON.stringify({visitId:vid,status:st,dwellMs:Math.max(0,Math.round(performance.now()-t0)),redirectStartedMs:redirectStartedAt>0?Math.max(0,Math.round(redirectStartedAt-t0)):undefined});
   if(navigator.sendBeacon)navigator.sendBeacon("/api/collect/redirect-status",new Blob([b],{type:"application/json"}));
   else fetch("/api/collect/redirect-status",{method:"POST",body:b,headers:{"Content-Type":"application/json"},keepalive:true}).catch(function(){});
 }
 var nav=navigator;
 var uadP=(nav.userAgentData&&nav.userAgentData.getHighEntropyValues)?withTo(nav.userAgentData.getHighEntropyValues(["platform","platformVersion","architecture","model","bitness"]),30,null):Promise.resolve(null);
-Promise.all([uadP,drawCanvas(),getWebgl(),getFonts()]).then(function(arr){
+var fontsP=withTo(getFonts(),120,{detected:[],count:0,hash:null});
+var canvP=withTo(drawCanvas(),150,{canvasHash:null,canvasNoiseDetected:false,canvasSeededNoise:false});
+Promise.all([uadP,canvP,getWebgl(),fontsP]).then(function(arr){
   var uadH=arr[0],canv=arr[1],wgl=arr[2],fnt=arr[3];
   var qp={};try{new URL(location.href).searchParams.forEach(function(v,k){qp[k]=v})}catch(e){}
   var rTz={};try{rTz=Intl.DateTimeFormat().resolvedOptions()}catch(e){}
@@ -180,12 +183,13 @@ Promise.all([uadP,drawCanvas(),getWebgl(),getFonts()]).then(function(arr){
       historyLength:window.history.length,collectDurationMs:Math.round(performance.now()-t0)
     }
   };
-  return fetch("/api/collect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),keepalive:true});
+  var collectFetch=fetch("/api/collect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),keepalive:true});
+  return withTo(collectFetch,8000,null);
 }).then(function(res){
   if(!res||!res.ok)return null;return res.json();
 }).then(function(data){
   var url=data&&typeof data.redirectUrl==="string"&&/^https?:\\/\\//i.test(data.redirectUrl)?data.redirectUrl:null;
-  if(!url)return;
+  if(!url){showStuckFallback();return;}
   var confirmed=false,retryBound=false,stallTimer=0;
   function onHide(){
     if(confirmed)return;confirmed=true;if(stallTimer)clearTimeout(stallTimer);
@@ -195,6 +199,10 @@ Promise.all([uadP,drawCanvas(),getWebgl(),getFonts()]).then(function(arr){
   var fb=document.getElementById("ptg-fb");
   if(fb){fb.href=url;fb.onclick=function(){sendStatus("clicked_fallback")};}
   try{sessionStorage.setItem("ptg_recent_gate",String(Date.now()))}catch(e){}
+  redirectStartedAt=performance.now();
+  // Record the exact redirect-start timing immediately (beacon survives navigation),
+  // independent of whether a later pagehide/navigated confirmation arrives.
+  sendStatus("redirecting");
   window.location.replace(url);
   stallTimer=setTimeout(function(){
     if(confirmed)return;
@@ -202,11 +210,20 @@ Promise.all([uadP,drawCanvas(),getWebgl(),getFonts()]).then(function(arr){
     if(fb)fb.style.display="inline-block";
     if(!retryBound){
       retryBound=true;
-      var retry=function(){if(!confirmed&&(document.visibilityState==="visible"||document.hasFocus())){document.removeEventListener("visibilitychange",retry);window.removeEventListener("focus",retry);window.location.replace(url)}};
+      var retry=function(){if(!confirmed&&(document.visibilityState==="visible"||document.hasFocus())){document.removeEventListener("visibilitychange",retry);window.removeEventListener("focus",retry);redirectStartedAt=performance.now();sendStatus("redirecting");window.location.replace(url)}};
       document.addEventListener("visibilitychange",retry);window.addEventListener("focus",retry);
     }
   },1000);
-}).catch(function(){});
+}).catch(function(){showStuckFallback();});
+function showStuckFallback(){
+  var fb=document.getElementById("ptg-fb");
+  if(!fb)return;
+  var p=document.querySelector("body p");
+  if(p)p.textContent="Taking longer than usual. Please continue below.";
+  fb.href="/blog";
+  fb.onclick=function(){sendStatus("clicked_fallback")};
+  fb.style.display="inline-block";
+}
 })();
 </script>
 </body>

@@ -14,7 +14,7 @@ export default defineConfig({
     env: {
       ASSETS: bindings.assets(),
       DB: bindings.d1({
-        id: "a91c4b70-c421-4b6d-9727-bbe2d1b19531",
+        id: "c9df6a27-849f-4bba-a5f2-f2da67a6afc1",
         name: "popads-traffic-guard-db",
       }),
       ADMIN_PASSWORD: bindings.secret(),

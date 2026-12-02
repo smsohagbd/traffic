@@ -56,7 +56,10 @@ function draftFromLink(link: RedirectLink): LinkDraft {
     label: link.label ?? "",
     customSlug: link.slug,
     blogPostSlug: link.blog_post_slug || "top-ai",
-    funnelMode: link.funnel_mode === "direct_clean" ? "direct_clean" : "blog_prelander",
+    funnelMode:
+      link.funnel_mode === "direct_clean" || link.funnel_mode === "ad1_lander"
+        ? link.funnel_mode
+        : "blog_prelander",
     targetUrl: link.target_url ?? "",
     targetUrlUs: link.target_url_us ?? "",
     targetUrlUk: link.target_url_uk ?? "",
@@ -95,6 +98,7 @@ export function RedirectManager({
     repeat24hUrl: "/blog",
     stripIncomingParams: true,
     customTagParams: "",
+    cfOnlyMode: true,
     updatedAt: 0,
   });
   const [links, setLinks] = useState<RedirectLink[]>([]);
@@ -297,10 +301,8 @@ export function RedirectManager({
     } catch {}
   };
 
-  const base =
-    origin && /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(origin)
-      ? origin
-      : "https://cashpilotshub.com";
+  // Domain-agnostic: use whatever host the admin is served from.
+  const base = origin || "";
   const postOptions =
     posts.length > 0
       ? posts
@@ -339,6 +341,19 @@ export function RedirectManager({
             }`}
           >
             Root (/) Redirect: {settings.mainRedirectEnabled ? "ON" : "OFF"}
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void saveSettings({ cfOnlyMode: !settings.cfOnlyMode })}
+            title="CF-only: use free Cloudflare ASN/country + fingerprint only, no ip-api calls"
+            className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+              settings.cfOnlyMode
+                ? "border-fuchsia-500/40 bg-fuchsia-500/20 text-fuchsia-300"
+                : "border-slate-700 bg-slate-800 text-slate-400"
+            }`}
+          >
+            IP Check: {settings.cfOnlyMode ? "CF-ONLY (Free)" : "ip-api ON"}
           </button>
         </div>
 
@@ -631,7 +646,9 @@ export function RedirectManager({
                         setDraft((d) => ({
                           ...d,
                           funnelMode:
-                            e.target.value === "direct_clean" ? "direct_clean" : "blog_prelander",
+                            e.target.value === "direct_clean" || e.target.value === "ad1_lander"
+                              ? e.target.value
+                              : "blog_prelander",
                         }))
                       }
                       className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
@@ -642,6 +659,9 @@ export function RedirectManager({
                       <option value="blog_prelander">
                         Single-Page Section Funnel (Human → /#{draft.blogPostSlug} → Clicks Real CTA)
                       </option>
+                      <option value="ad1_lander">
+                        Funnel Ad 1 — Light Lander (Human → /lander/{draft.customSlug} → Any Click → Target URL)
+                      </option>
                     </select>
                   </div>
                 </div>
@@ -650,13 +670,13 @@ export function RedirectManager({
                   <div className="lg:col-span-4">
                     <label className="block text-[11px] text-slate-400">
                       All Countries Target URL (Default Fallback){" "}
-                      {draft.funnelMode === "direct_clean"
+                      {draft.funnelMode === "direct_clean" || draft.funnelMode === "ad1_lander"
                         ? "* (Required)"
                         : "(Reference / Offer URL)"}
                     </label>
                     <input
                       type="text"
-                      required={draft.funnelMode === "direct_clean"}
+                      required={draft.funnelMode === "direct_clean" || draft.funnelMode === "ad1_lander"}
                       value={draft.targetUrl}
                       onChange={(e) => setDraft((d) => ({ ...d, targetUrl: e.target.value }))}
                       placeholder="https://monetag-or-offer-url.com/..."
@@ -665,6 +685,11 @@ export function RedirectManager({
                     {draft.funnelMode === "blog_prelander" && (
                       <p className="mt-1 text-[10px] text-amber-300/90">
                         2-Step sends humans to /{draft.blogPostSlug} first (CTA button opens Target URL). Switch Funnel Behavior to &quot;Direct Clean Redirect&quot; for direct redirect.
+                      </p>
+                    )}
+                    {draft.funnelMode === "ad1_lander" && (
+                      <p className="mt-1 text-[10px] text-emerald-300/90">
+                        Funnel Ad 1: humans see a light 18+ lander at /lander/{draft.customSlug || "{slug}"}. Any click redirects to this Target URL (geo variants below apply). Bots/webdriver clicks are ignored.
                       </p>
                     )}
                   </div>
@@ -917,12 +942,16 @@ export function RedirectManager({
                               className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                                 link.funnel_mode === "blog_prelander"
                                   ? "bg-emerald-500/15 text-emerald-300"
-                                  : "bg-sky-500/15 text-sky-300"
+                                  : link.funnel_mode === "ad1_lander"
+                                    ? "bg-fuchsia-500/15 text-fuchsia-300"
+                                    : "bg-sky-500/15 text-sky-300"
                               }`}
                             >
                               {link.funnel_mode === "blog_prelander"
                                 ? `Single-Page → /#${link.blog_post_slug}`
-                                : `Direct Clean → ${link.target_url}`}
+                                : link.funnel_mode === "ad1_lander"
+                                  ? `Funnel Ad 1 → /lander/${link.slug}`
+                                  : `Direct Clean → ${link.target_url}`}
                             </span>
                             {link.funnel_mode === "blog_prelander" && link.target_url && (
                               <span className="max-w-[200px] truncate font-mono text-[10px] text-slate-500" title={link.target_url}>

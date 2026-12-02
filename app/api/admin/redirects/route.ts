@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { isAdminAuthenticated } from "@/lib/auth";
 import {
   createRedirectLink,
@@ -16,9 +16,10 @@ export async function GET(request: Request) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const slugStats = new URL(request.url).searchParams.get("slugStats");
+  const reqUrl = new URL(request.url);
+  const slugStats = reqUrl.searchParams.get("slugStats");
   if (slugStats) {
-    const detail = await getRedirectLinkStats(workerEnv.DB, slugStats);
+    const detail = await getRedirectLinkStats(workerEnv.DB, slugStats, reqUrl.hostname);
     return Response.json(detail, { headers: { "Cache-Control": "no-store" } });
   }
 
@@ -61,6 +62,7 @@ export async function PUT(request: Request) {
         typeof body.stripIncomingParams === "boolean" ? body.stripIncomingParams : undefined,
       customTagParams: typeof body.customTagParams === "string" ? body.customTagParams : undefined,
       customHeadCode: typeof body.customHeadCode === "string" ? body.customHeadCode : undefined,
+      cfOnlyMode: typeof body.cfOnlyMode === "boolean" ? body.cfOnlyMode : undefined,
     });
 
     return Response.json({ ok: true, settings });
@@ -90,7 +92,9 @@ export async function POST(request: Request) {
       customSlug: typeof body.customSlug === "string" ? body.customSlug : undefined,
       blogPostSlug: typeof body.blogPostSlug === "string" ? body.blogPostSlug : undefined,
       funnelMode:
-        body.funnelMode === "direct_clean" || body.funnelMode === "blog_prelander"
+        body.funnelMode === "direct_clean" ||
+        body.funnelMode === "blog_prelander" ||
+        body.funnelMode === "ad1_lander"
           ? body.funnelMode
           : undefined,
       botFallbackUrl: typeof body.botFallbackUrl === "string" ? body.botFallbackUrl : undefined,
@@ -138,7 +142,9 @@ export async function PATCH(request: Request) {
       slug: typeof body.slug === "string" ? body.slug : undefined,
       blogPostSlug: typeof body.blogPostSlug === "string" ? body.blogPostSlug : undefined,
       funnelMode:
-        body.funnelMode === "direct_clean" || body.funnelMode === "blog_prelander"
+        body.funnelMode === "direct_clean" ||
+        body.funnelMode === "blog_prelander" ||
+        body.funnelMode === "ad1_lander"
           ? body.funnelMode
           : undefined,
       botFallbackUrl: typeof body.botFallbackUrl === "string" ? body.botFallbackUrl : undefined,

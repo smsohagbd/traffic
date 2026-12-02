@@ -9,6 +9,7 @@ import type {
 } from "./types";
 import { analyzeWebRtcLeak, evaluateTrafficTrust } from "./scorer.ts";
 import { analyzeTimezoneConsistency, checkLanguageCountryMatch } from "./timezone-scoring.ts";
+import { buildSelfReferrerCondition } from "./self-referrer.ts";
 
 export async function sha256Hex(input: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
@@ -36,13 +37,51 @@ export async function computeCompositeFingerprintHash(
   return (await sha256Hex(parts)).slice(0, 24);
 }
 
+/**
+ * Stable device hash for 24h repeat/cap detection.
+ *
+ * Deliberately excludes canvas / WebGL / audio / font hashes and mathHash, because those are
+ * randomized per load on Safari and many mobile browsers (privacy noise). Including them made
+ * the same physical device hash differently every visit, so the per-device 24h cap never
+ * triggered. This uses only stable navigator/screen/timezone signals.
+ */
+export async function computeStableDeviceHash(
+  client: ClientFingerprintPayload | null
+): Promise<string | null> {
+  if (!client) return null;
+  const nav = client.navigator;
+  const ua = nav.userAgent ?? "";
+  // Keep only the coarse UA pieces (browser family + OS + device class) — drop volatile build numbers.
+  const uaFamily = [
+    /(Edg|Edge|OPR|Opera|SamsungBrowser|Chrome|CriOS|Firefox|FxiOS|Safari)\/?([\d]+)?/i.exec(ua)?.[1] ?? "",
+    /(Windows NT [\d.]+|Mac OS X [\d_.]+|Android [\d.]+|iPhone OS [\d_]+|iPad; CPU OS [\d_]+|Linux)/i.exec(ua)?.[1] ?? "",
+    /Mobile|Tablet|iPad/i.test(ua) ? "mobileish" : "desktopish",
+  ].join("~");
+
+  const parts = [
+    uaFamily,
+    `${client.screen.width}x${client.screen.height}x${client.screen.colorDepth}`,
+    String(Math.round(client.screen.devicePixelRatio * 100)),
+    String(nav.hardwareConcurrency ?? ""),
+    String(nav.deviceMemory ?? ""),
+    String(nav.maxTouchPoints ?? ""),
+    nav.platform ?? "",
+    client.timezone.iana ?? "",
+    String(client.timezone.offsetMinutes ?? ""),
+    (nav.languages ?? []).slice(0, 2).join(","),
+  ].join("|");
+  return (await sha256Hex(parts)).slice(0, 24);
+}
+
 export async function countRepeatFingerprint(
   db: D1Database,
   fingerprintHash: string | null
 ): Promise<number> {
   if (!fingerprintHash) return 0;
   const row = await db
-    .prepare("SELECT COUNT(*) as cnt FROM visits WHERE fingerprint_hash = ?")
+    .prepare(
+      "SELECT COUNT(*) as cnt FROM visits WHERE fingerprint_hash = ? AND COALESCE(route_decision, '') != 'lander_entry'"
+    )
     .bind(fingerprintHash)
     .first<{ cnt: number }>();
   return Number(row?.cnt ?? 0);
@@ -54,7 +93,8 @@ export async function checkRecent24hRepeat(
   db: D1Database,
   options: {
     ipAddress: string;
-    fingerprintHash: string | null;
+    /** Stable device hash (not the volatile fingerprint hash) for cross-IP device matching. */
+    deviceHash: string | null;
     redirectSlug?: string | null;
     maxAllowedHits?: number;
     skipCrossIpDeviceMatch?: boolean;
@@ -69,7 +109,7 @@ export async function checkRecent24hRepeat(
 }> {
   const {
     ipAddress,
-    fingerprintHash,
+    deviceHash,
     redirectSlug,
     maxAllowedHits = 1,
     skipCrossIpDeviceMatch = false,
@@ -84,34 +124,34 @@ export async function checkRecent24hRepeat(
         .prepare(
           `SELECT COUNT(*) AS cnt FROM visits
            WHERE redirect_slug = ? AND ip_address = ? AND created_at >= ?
-             AND COALESCE(route_decision, '') NOT IN ('shortlink_disabled_blog', 'passive_blog', 'bot_fallback_rule')`
+             AND COALESCE(route_decision, '') NOT IN ('shortlink_disabled_blog', 'passive_blog', 'bot_fallback_rule', 'lander_entry')`
         )
         .bind(slug, ipAddress, cutoff)
     : db
         .prepare(
           `SELECT COUNT(*) AS cnt FROM visits
            WHERE redirect_slug IS NULL AND COALESCE(path, '/') = '/' AND ip_address = ? AND created_at >= ?
-             AND COALESCE(route_decision, '') NOT IN ('passive_blog', 'bot_fallback_rule')`
+             AND COALESCE(route_decision, '') NOT IN ('passive_blog', 'bot_fallback_rule', 'lander_entry')`
         )
         .bind(ipAddress, cutoff);
 
-  const checkDevice = Boolean(fingerprintHash && !skipCrossIpDeviceMatch);
+  const checkDevice = Boolean(deviceHash && !skipCrossIpDeviceMatch);
   const fpQuery = checkDevice
     ? slug
       ? db
           .prepare(
             `SELECT COUNT(*) AS cnt FROM visits
-             WHERE redirect_slug = ? AND fingerprint_hash = ? AND created_at >= ?
-               AND COALESCE(route_decision, '') NOT IN ('shortlink_disabled_blog', 'passive_blog', 'bot_fallback_rule')`
+             WHERE redirect_slug = ? AND device_hash = ? AND created_at >= ?
+               AND COALESCE(route_decision, '') NOT IN ('shortlink_disabled_blog', 'passive_blog', 'bot_fallback_rule', 'lander_entry')`
           )
-          .bind(slug, fingerprintHash, cutoff)
+          .bind(slug, deviceHash, cutoff)
       : db
           .prepare(
             `SELECT COUNT(*) AS cnt FROM visits
-             WHERE redirect_slug IS NULL AND COALESCE(path, '/') = '/' AND fingerprint_hash = ? AND created_at >= ?
-               AND COALESCE(route_decision, '') NOT IN ('passive_blog', 'bot_fallback_rule')`
+             WHERE redirect_slug IS NULL AND COALESCE(path, '/') = '/' AND device_hash = ? AND created_at >= ?
+               AND COALESCE(route_decision, '') NOT IN ('passive_blog', 'bot_fallback_rule', 'lander_entry')`
           )
-          .bind(fingerprintHash, cutoff)
+          .bind(deviceHash, cutoff)
     : null;
 
   const [ipRow, fpRow] = await Promise.all([
@@ -154,11 +194,130 @@ export function extractPopAdsParams(queryParams: Record<string, string>) {
   };
 }
 
+/**
+ * Lightweight lander-entry record. Uses only free Cloudflare data (IP/country/ASN) plus
+ * the local ASN classifier — no third-party IP API call. Stored as route_decision='lander_entry'
+ * so lander views can be compared against actual clicks.
+ */
+export async function saveLanderEntry(
+  db: D1Database,
+  params: {
+    id: string;
+    cfMeta: CloudflareRequestMeta;
+    ipIntel: IpIntelResult;
+    tzAnalysis: TimezoneAnalysis;
+    languageCountryMatch: boolean | null;
+    assessment: TrustAssessment;
+    client: ClientFingerprintPayload | null;
+    queryParams: Record<string, string>;
+    landingUrl: string;
+    path: string;
+    referrer: string;
+    redirectSlug: string;
+  }
+): Promise<void> {
+  const now = Date.now();
+  const pop = extractPopAdsParams(params.queryParams);
+  const client = params.client;
+  const assessment = params.assessment;
+  const tzAnalysis = params.tzAnalysis;
+  const webrtcIps = client?.network?.webrtcIps ?? [];
+  const fingerprintHash = client ? await computeCompositeFingerprintHash(client) : null;
+
+  await db
+    .prepare(
+      `INSERT INTO visits (
+        id, created_at, updated_at, landing_url, path, referrer,
+        utm_source, utm_medium, utm_campaign, popads_website_id, popads_bid, popads_quality, popads_category,
+        query_params_json, redirect_slug, route_decision,
+        fingerprint_hash, device_hash, user_agent, device_type, os_name, browser_name,
+        ip_address, ip_version, cf_country, cf_timezone, cf_asn, cf_as_org,
+        ip_type, is_datacenter, is_residential, is_mobile_carrier, is_vpn, is_proxy, is_tor, is_crawler,
+        ip_provider_name, ip_intel_source,
+        browser_timezone, browser_tz_offset, ip_tz_offset, tz_match_status, tz_diff_minutes,
+        language_country_match,
+        trust_score, bot_risk_score, verdict, verdict_summary, spoof_flags_json,
+        webrtc_ips_json, webrtc_ip_mismatch, js_executed,
+        raw_fingerprint_json
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?,
+        ?, ?, ?, ?, ?,
+        ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?,
+        ?
+      )`
+    )
+    .bind(
+      params.id,
+      now,
+      now,
+      params.landingUrl || null,
+      params.path || "/",
+      params.referrer || null,
+      pop.utmSource,
+      pop.utmMedium,
+      pop.utmCampaign,
+      pop.websiteId,
+      pop.bid,
+      pop.quality,
+      pop.category,
+      JSON.stringify(params.queryParams),
+      params.redirectSlug,
+      "lander_entry",
+      fingerprintHash,
+      await computeStableDeviceHash(client),
+      client?.navigator.userAgent || params.cfMeta.headers.userAgent || null,
+      assessment.parsedUa.deviceType,
+      assessment.parsedUa.osName,
+      assessment.parsedUa.browserName,
+      params.cfMeta.ipAddress,
+      params.cfMeta.ipVersion,
+      params.ipIntel.countryCode ?? params.cfMeta.country,
+      params.ipIntel.timezone ?? params.cfMeta.timezone,
+      params.ipIntel.asn ?? params.cfMeta.asn,
+      params.ipIntel.asOrg ?? params.cfMeta.asOrganization,
+      params.ipIntel.ipType,
+      params.ipIntel.isDatacenter ? 1 : 0,
+      params.ipIntel.isResidential ? 1 : 0,
+      params.ipIntel.isMobileCarrier ? 1 : 0,
+      params.ipIntel.isVpn ? 1 : 0,
+      params.ipIntel.isProxy ? 1 : 0,
+      params.ipIntel.isTor ? 1 : 0,
+      params.ipIntel.isCrawler ? 1 : 0,
+      params.ipIntel.providerName,
+      params.ipIntel.source,
+      tzAnalysis.browserTimezone,
+      client?.timezone.offsetMinutes ?? null,
+      tzAnalysis.ipOffsetMinutes,
+      tzAnalysis.status,
+      tzAnalysis.diffMinutes,
+      params.languageCountryMatch === null ? null : params.languageCountryMatch ? 1 : 0,
+      assessment.trustScore,
+      assessment.botRiskScore,
+      assessment.verdict,
+      assessment.verdictSummary,
+      JSON.stringify(assessment.flags),
+      JSON.stringify(webrtcIps),
+      0,
+      1,
+      JSON.stringify({ version: 1, landerEntry: true, collectedAt: now, assessment, tzAnalysis })
+    )
+    .run();
+}
+
 export async function saveVisitRecord(
   db: D1Database,
   params: {
     id: string;
     fingerprintHash: string | null;
+    deviceHash?: string | null;
     cfMeta: CloudflareRequestMeta;
     ipIntel: IpIntelResult;
     tzAnalysis: TimezoneAnalysis;
@@ -226,7 +385,7 @@ export async function saveVisitRecord(
         landing_url, path, referrer, utm_source, utm_medium, utm_campaign,
         popads_website_id, popads_bid, popads_quality, popads_category, query_params_json,
         redirect_slug, redirected_to, route_decision, redirect_status,
-        fingerprint_hash, canvas_hash, canvas_noise_detected, webgl_hash, webgl_vendor, webgl_renderer,
+        fingerprint_hash, device_hash, canvas_hash, canvas_noise_detected, webgl_hash, webgl_vendor, webgl_renderer,
         audio_hash, fonts_hash, fonts_count,
         ip_address, ip_version, cf_country, cf_region, cf_city, cf_postal_code, cf_continent,
         cf_latitude, cf_longitude, cf_timezone, cf_asn, cf_as_org, cf_colo,
@@ -248,7 +407,7 @@ export async function saveVisitRecord(
         ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?,
         ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?,
         ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?,
@@ -299,6 +458,7 @@ export async function saveVisitRecord(
       routeDecision,
       redirectStatus,
       fingerprintHash,
+      params.deviceHash ?? null,
       client?.graphics.canvasHash ?? null,
       client?.graphics.canvasNoiseDetected ? 1 : 0,
       client?.graphics.webglHash ?? null,
@@ -384,14 +544,23 @@ export async function updateVisitRedirectStatus(
   db: D1Database,
   visitId: string,
   status: string,
-  dwellMs?: number
+  dwellMs?: number,
+  redirectStartedMs?: number
 ): Promise<void> {
   const now = Date.now();
   const safeDwell =
     typeof dwellMs === "number" && Number.isFinite(dwellMs) && dwellMs >= 0
       ? Math.min(Math.round(dwellMs), 3_600_000)
       : null;
-  // Preserve terminal confirmation statuses and original visibility_state
+  const safeRedirectStart =
+    typeof redirectStartedMs === "number" &&
+    Number.isFinite(redirectStartedMs) &&
+    redirectStartedMs >= 0
+      ? Math.min(Math.round(redirectStartedMs), 3_600_000)
+      : null;
+  // Preserve terminal confirmation statuses; only mark redirect_confirmed_at on a real confirmation
+  // (not on the earlier "redirecting" start beacon).
+  const isConfirmation = status === "navigated" || status === "clicked_fallback";
   await db
     .prepare(
       `UPDATE visits
@@ -401,16 +570,28 @@ export async function updateVisitRedirectStatus(
            END,
            redirect_confirmed_at = CASE
              WHEN COALESCE(redirect_status, '') IN ('navigated', 'clicked_fallback') THEN redirect_confirmed_at
-             ELSE ?
+             WHEN ? = 1 THEN ?
+             ELSE redirect_confirmed_at
            END,
            dwell_ms = CASE
              WHEN ? IS NOT NULL AND ? > COALESCE(dwell_ms, 0) THEN ?
              ELSE dwell_ms
            END,
+           redirect_started_ms = COALESCE(?, redirect_started_ms),
            updated_at = ?
        WHERE id = ?`
     )
-    .bind(status, now, safeDwell, safeDwell, safeDwell, now, visitId)
+    .bind(
+      status,
+      isConfirmation ? 1 : 0,
+      now,
+      safeDwell,
+      safeDwell,
+      safeDwell,
+      safeRedirectStart,
+      now,
+      visitId
+    )
     .run();
 }
 
@@ -688,14 +869,56 @@ export async function updateVisitWithRemoteIpIntel(
 }
 
 const AGGREGATE_CACHE_TTL_MS = 180_000;
-let cachedAggregates: {
+type AggregateCacheValue = {
   expiresAt: number;
   statsRes: Record<string, number | null> | null;
   websitesRes: Record<string, unknown>[];
   countriesRes: Record<string, unknown>[];
   pathRes: Record<string, unknown>[];
   referrersRes: Record<string, unknown>[];
-} | null = null;
+};
+let cachedAggregates: AggregateCacheValue | null = null;
+
+// Cross-isolate shared aggregate cache (D1-backed) so the 5 full-table scans are not
+// re-run by every isolate / every admin refresh. Tolerates a missing table (falls back to memory).
+async function readSharedAggregateCache(
+  db: D1Database,
+  now: number
+): Promise<AggregateCacheValue | null> {
+  try {
+    const row = await db
+      .prepare("SELECT payload_json, expires_at FROM admin_stats_cache WHERE id = 1")
+      .first<{ payload_json: string; expires_at: number }>();
+    if (!row || row.expires_at <= now) return null;
+    const parsed = JSON.parse(row.payload_json) as Omit<AggregateCacheValue, "expiresAt">;
+    return {
+      expiresAt: row.expires_at,
+      statsRes: parsed.statsRes ?? null,
+      websitesRes: parsed.websitesRes ?? [],
+      countriesRes: parsed.countriesRes ?? [],
+      pathRes: parsed.pathRes ?? [],
+      referrersRes: parsed.referrersRes ?? [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeSharedAggregateCache(db: D1Database, agg: AggregateCacheValue): Promise<void> {
+  try {
+    const { expiresAt, ...payload } = agg;
+    await db
+      .prepare(
+        `INSERT INTO admin_stats_cache (id, expires_at, payload_json)
+         VALUES (1, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET expires_at = excluded.expires_at, payload_json = excluded.payload_json`
+      )
+      .bind(expiresAt, JSON.stringify(payload))
+      .run();
+  } catch {
+    // Table may not exist yet; memory cache still works.
+  }
+}
 
 export interface VisitQueryFilters {
   verdict?: string;
@@ -710,6 +933,8 @@ export interface VisitQueryFilters {
   search?: string;
   limit?: number;
   offset?: number;
+  /** Current request host, used to detect self-referrals without hardcoding a domain. */
+  selfHost?: string | null;
 }
 
 export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilters = {}) {
@@ -763,9 +988,9 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
   }
   if (filters.referrerFilter && filters.referrerFilter !== "ALL") {
     if (filters.referrerFilter === "(direct / no referrer)") {
-      whereClauses.push(
-        "(referrer IS NULL OR referrer = '' OR referrer LIKE 'https://cashpilotshub.com/%' OR referrer LIKE 'https://popads-traffic-guard.%')"
-      );
+      const selfRef = buildSelfReferrerCondition(filters.selfHost);
+      whereClauses.push(selfRef.fragment);
+      binds.push(...selfRef.binds);
     } else {
       whereClauses.push("referrer = ?");
       binds.push(filters.referrerFilter);
@@ -783,8 +1008,33 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
 
   const countQuery = `SELECT COUNT(*) AS cnt FROM visits v ${whereSql}`;
 
+  // Explicit column list instead of `v.*`: the visits table has ~99 columns and D1 caps a
+  // result set at 100 columns. Adding the 2 repeat-count subqueries to `v.*` overflowed that
+  // limit ("too many columns in result set"), returning HTTP 500 for the whole dashboard.
+  // We list every column except device_hash (not shown in the list UI) so 98 + 2 subqueries = 100.
   const listQuery = `
-    SELECT v.*,
+    SELECT
+      v.id, v.created_at, v.updated_at, v.landing_url, v.path, v.referrer,
+      v.utm_source, v.utm_medium, v.utm_campaign,
+      v.popads_website_id, v.popads_bid, v.popads_quality, v.popads_category, v.query_params_json,
+      v.fingerprint_hash, v.canvas_hash, v.canvas_noise_detected, v.webgl_hash, v.webgl_vendor, v.webgl_renderer,
+      v.audio_hash, v.fonts_hash, v.fonts_count,
+      v.ip_address, v.ip_version, v.cf_country, v.cf_region, v.cf_city, v.cf_postal_code, v.cf_continent,
+      v.cf_latitude, v.cf_longitude, v.cf_timezone, v.cf_asn, v.cf_as_org, v.cf_colo,
+      v.cf_http_protocol, v.cf_tls_version, v.cf_tls_cipher, v.cf_client_tcp_rtt, v.cf_bot_score,
+      v.cf_verified_bot, v.cf_corporate_proxy,
+      v.ip_type, v.is_datacenter, v.is_residential, v.is_mobile_carrier, v.is_vpn, v.is_proxy, v.is_tor, v.is_crawler,
+      v.ip_provider_name, v.ip_intel_source,
+      v.browser_timezone, v.browser_tz_offset, v.ip_tz_offset, v.tz_match_status, v.tz_diff_minutes,
+      v.browser_languages, v.accept_language, v.language_country_match,
+      v.user_agent, v.browser_name, v.browser_version, v.os_name, v.os_version, v.device_type,
+      v.is_webview, v.is_headless, v.is_webdriver, v.spoof_flags_json,
+      v.screen_resolution, v.viewport_size, v.device_pixel_ratio,
+      v.hardware_concurrency, v.device_memory, v.max_touch_points,
+      v.webrtc_ips_json, v.webrtc_ip_mismatch,
+      v.dwell_ms, v.mouse_moves, v.clicks, v.scroll_depth, v.touch_events, v.was_focused, v.visibility_state, v.js_executed,
+      v.trust_score, v.bot_risk_score, v.verdict, v.verdict_summary, v.raw_fingerprint_json,
+      v.redirect_slug, v.redirected_to, v.route_decision, v.redirect_status, v.redirect_confirmed_at, v.redirect_started_ms,
       (SELECT COUNT(*) FROM visits v2 WHERE v2.fingerprint_hash = v.fingerprint_hash AND v.fingerprint_hash IS NOT NULL) AS repeat_fingerprint_count,
       (SELECT COUNT(*) FROM visits v3 WHERE v3.ip_address = v.ip_address) AS repeat_ip_count
     FROM visits v
@@ -821,12 +1071,17 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
       COALESCE(NULLIF(popads_website_id, ''), '(direct / no website_id)') AS website_id,
       COUNT(*) AS total,
       SUM(CASE WHEN verdict = 'REAL_HUMAN' THEN 1 ELSE 0 END) AS real_human,
+      SUM(CASE WHEN verdict != 'REAL_HUMAN' THEN 1 ELSE 0 END) AS bot,
       SUM(CASE WHEN is_datacenter = 1 OR is_vpn = 1 OR is_proxy = 1 THEN 1 ELSE 0 END) AS dc_vpn,
+      ROUND(
+        100.0 * SUM(CASE WHEN verdict = 'REAL_HUMAN' THEN 1 ELSE 0 END) / COUNT(*),
+        0
+      ) AS human_pct,
       ROUND(AVG(trust_score), 1) AS avg_score
     FROM visits
     GROUP BY website_id
     ORDER BY total DESC
-    LIMIT 10
+    LIMIT 20
   `;
 
   const topCountriesQuery = `
@@ -855,12 +1110,11 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
     LIMIT 20
   `;
 
+  const selfRef = buildSelfReferrerCondition(filters.selfHost);
   const topReferrersQuery = `
     SELECT
       CASE
-        WHEN referrer IS NULL OR referrer = ''
-          OR referrer LIKE 'https://cashpilotshub.com/%'
-          OR referrer LIKE 'https://popads-traffic-guard.%'
+        WHEN ${selfRef.fragment}
         THEN '(direct / no referrer)'
         ELSE referrer
       END AS referrer,
@@ -886,14 +1140,18 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
     db.prepare(listQuery).bind(...binds, limit, offset).all<VisitRecord>(),
   ]);
 
-  let agg = cachedAggregates;
-  if (!useAggCache || !agg) {
+  let agg = useAggCache ? cachedAggregates : null;
+  if (!agg) {
+    agg = await readSharedAggregateCache(db, now);
+    if (agg) cachedAggregates = agg;
+  }
+  if (!agg) {
     const [statsRes, websitesRes, countriesRes, pathRes, referrersRes] = await Promise.all([
       db.prepare(statsQuery).first<Record<string, number | null>>(),
       db.prepare(topWebsitesQuery).all<Record<string, unknown>>(),
       db.prepare(topCountriesQuery).all<Record<string, unknown>>(),
       db.prepare(pathBreakdownQuery).all<Record<string, unknown>>(),
-      db.prepare(topReferrersQuery).all<Record<string, unknown>>(),
+      db.prepare(topReferrersQuery).bind(...selfRef.binds).all<Record<string, unknown>>(),
     ]);
     agg = {
       expiresAt: now + AGGREGATE_CACHE_TTL_MS,
@@ -904,6 +1162,7 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
       referrersRes: referrersRes.results ?? [],
     };
     cachedAggregates = agg;
+    await writeSharedAggregateCache(db, agg);
   }
 
   const statsRes = agg.statsRes;

@@ -2,11 +2,22 @@
 
 import { useEffect, useState } from "react";
 
-const DEFAULT_TARGET_URL = "https://cashpilotshub.com/r/xu528p";
-const WORKER_FALLBACK_URL = "https://popads-traffic-guard.sohagbdmt11.workers.dev/r/xu528p";
+// Domain-agnostic: resolve against whatever host serves this page, so the simulator
+// works on any domain without editing constants. A sample short-link slug is used.
+const SAMPLE_SLUG = "sample-link";
+const DEFAULT_TARGET_PATH = `/r/${SAMPLE_SLUG}`;
+
+function currentOrigin(): string {
+  if (typeof window !== "undefined") return window.location.origin;
+  return "";
+}
+
+function defaultTargetUrl(): string {
+  return `${currentOrigin()}${DEFAULT_TARGET_PATH}`;
+}
 
 export function PopunderTestClient() {
-  const [targetUrl, setTargetUrl] = useState(DEFAULT_TARGET_URL);
+  const [targetUrl, setTargetUrl] = useState(defaultTargetUrl());
   const [appendPopAdsParams, setAppendPopAdsParams] = useState(true);
   const [triggerMode, setTriggerMode] = useState<"popunder_swap" | "popup_newtab">("popunder_swap");
   const [spawnedTarget, setSpawnedTarget] = useState<string | null>(null);
@@ -19,13 +30,13 @@ export function PopunderTestClient() {
     try {
       const sp = new URLSearchParams(window.location.search);
       if (sp.get("spawned") === "1") {
-        setSpawnedTarget(sp.get("target") || DEFAULT_TARGET_URL);
+        setSpawnedTarget(sp.get("target") || defaultTargetUrl());
       }
     } catch {}
   }, []);
 
   const buildFinalUrl = (): string => {
-    const raw = targetUrl.trim() || DEFAULT_TARGET_URL;
+    const raw = targetUrl.trim() || defaultTargetUrl();
     if (!appendPopAdsParams) return raw;
     try {
       const u = new URL(raw);
@@ -183,17 +194,17 @@ export function PopunderTestClient() {
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={() => setTargetUrl(DEFAULT_TARGET_URL)}
+                onClick={() => setTargetUrl(`${currentOrigin()}${DEFAULT_TARGET_PATH}`)}
                 className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] text-sky-300 hover:bg-slate-700"
               >
-                Use cashpilotshub.com
+                Use this site
               </button>
               <button
                 type="button"
-                onClick={() => setTargetUrl(WORKER_FALLBACK_URL)}
+                onClick={() => setTargetUrl(`${currentOrigin()}/`)}
                 className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] text-emerald-300 hover:bg-slate-700"
               >
-                Use workers.dev
+                Use homepage
               </button>
             </div>
           </div>

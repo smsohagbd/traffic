@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { RedirectScreen } from "@/components/RedirectScreen";
 import { renderSinglePageSite } from "@/components/SinglePageServer";
 import { getRedirectLinkBySlug, getRedirectSettings } from "@/lib/redirects-db";
@@ -39,9 +40,14 @@ export async function renderShortLinkRoute(
     getRedirectSettings(db),
   ]);
 
+  if (!link) {
+    // Unknown slug can never resolve to a destination; render 404 instead of a stuck gate.
+    notFound();
+  }
+
   // When redirect is disabled/paused for this link (or master redirects off),
   // render the full single-page publication cleanly with passive logging and zero redirect.
-  if (link && (!settings.globalEnabled || link.is_active !== 1 || link.redirect_enabled !== 1)) {
+  if (!settings.globalEnabled || link.is_active !== 1 || link.redirect_enabled !== 1) {
     return renderSinglePageSite(db, {
       focusedSlug: preferredPostSlug || link.blog_post_slug,
       passiveLogSlug: link.slug,

@@ -1,0 +1,68 @@
+# Apache reverse proxy for popads-traffic-guard.
+# Works with ANY domain — just set ServerName/ServerAlias. Nothing in the app is
+# hardcoded to a domain; it reads the request Host, so you can point multiple
+# domains at this same vhost and the site works for all of them.
+#
+# 1) Enable modules (Debian/Ubuntu):
+#      sudo a2enmod proxy proxy_http proxy_wstunnel headers rewrite ssl
+#      sudo systemctl restart apache2
+# 2) Put this file in /etc/apache2/sites-available/popads.conf
+# 3) Set ServerName + ServerAlias to YOUR domain(s)
+# 4) sudo a2ensite popads && sudo apache2ctl configtest && sudo systemctl reload apache2
+# 5) TLS: sudo certbot --apache -d your-domain.com -d www.your-domain.com
+
+<VirtualHost *:80>
+    ServerName example.com
+    ServerAlias www.example.com
+    # Add more domains if you want several to share this deployment:
+    # ServerAlias another-domain.com www.another-domain.com
+
+    # ACME challenge for Let's Encrypt
+    DocumentRoot /var/www/certbot
+
+    # Redirect everything else to HTTPS
+    RewriteEngine On
+    RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName example.com
+    ServerAlias www.example.com
+
+    SSLEngine on
+    SSLCertificateFile      /etc/letsencrypt/live/example.com/fullchain.pem
+    SSLCertificateKeyFile   /etc/letsencrypt/live/example.com/privkey.pem
+    # Modern TLS
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+
+    # Preserve the real client host so the app builds correct absolute URLs
+    # and detects self-referrals for ANY domain automatically.
+    ProxyPreserveHost On
+
+    # Real client IP / proto for IP intelligence + geo.
+    RequestHeader set X-Forwarded-Proto "https"
+    RequestHeader set X-Real-IP "%{REMOTE_ADDR}s"
+
+    ProxyRequests Off
+    ProxyTimeout 60
+
+    # Long-cache the immutable hashed assets.
+    <LocationMatch "^/_next/static/">
+        Header always set Cache-Control "public, max-age=31536000, immutable"
+    </LocationMatch>
+
+    # WebSocket upgrade support (dev/HMR not used in prod, but harmless).
+    RewriteEngine On
+    RewriteCond %{HTTP:Upgrade} =websocket [NC]
+    RewriteRule /(.*) ws://127.0.0.1:3000/$1 [P,L]
+
+    ProxyPass        "/" "http://127.0.0.1:3000/" retry=0 timeout=60
+    ProxyPassReverse "/" "http://127.0.0.1:3000/"
+
+    # Allow reasonably large fingerprint payloads.
+    LimitRequestBody 2097152
+
+    ErrorLog  ${APACHE_LOG_DIR}/popads-error.log
+    CustomLog ${APACHE_LOG_DIR}/popads-access.log combined
+</VirtualHost>

@@ -38,6 +38,7 @@ export async function renderSinglePageSite(
       customHeadCode={settings.customHeadCode}
       focusedSlug={cleanFocus}
       passiveLogSlug={options.passiveLogSlug}
+      contactEmail={process.env.CONTACT_EMAIL || "editorial@example.com"}
     />
   );
 }

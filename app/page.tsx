@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { RedirectScreen } from "@/components/RedirectScreen";
 import { renderSinglePageSite } from "@/components/SinglePageServer";
 import { getRedirectSettings, hasCampaignTrackingParams } from "@/lib/redirects-db";
@@ -16,6 +16,7 @@ export async function generateMetadata({
   const settings = await getRedirectSettings(workerEnv.DB);
   const shouldRunGate =
     settings.globalEnabled &&
+    settings.mainRedirectEnabled &&
     (settings.rootGateMode === "always" || hasCampaignTrackingParams(sp));
 
   if (shouldRunGate) {
@@ -42,6 +43,7 @@ export default async function HomePage({
 
   const shouldRunGate =
     settings.globalEnabled &&
+    settings.mainRedirectEnabled &&
     (settings.rootGateMode === "always" || hasCampaignTrackingParams(sp));
 
   if (shouldRunGate) {

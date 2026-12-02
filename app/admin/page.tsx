@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env } from "@/lib/env";
 import { isAdminAuthenticated } from "@/lib/auth";
 import { AdminDashboard } from "@/components/AdminDashboard";
 

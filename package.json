@@ -4,33 +4,31 @@
   "private": true,
   "packageManager": "npm",
   "dependencies": {
-    "@vinext/cloudflare": "latest",
     "react": "latest",
     "react-dom": "latest",
     "react-server-dom-webpack": "latest",
     "vinext": "latest"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "beta",
     "@tailwindcss/postcss": "latest",
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "@vitejs/plugin-react": "latest",
     "@vitejs/plugin-rsc": "latest",
-    "cf": "latest",
     "tailwindcss": "latest",
     "typescript": "latest",
-    "vite": "8.3.0",
-    "wrangler": "^4.168.0"
+    "vite": "latest"
   },
   "type": "module",
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "start": "vite preview",
-    "types": "cf workers types",
-    "test": "node --test tests/intelligence.test.ts",
-    "deploy": "node scripts/deploy.mjs"
+    "start": "node dist/standalone/server.js",
+    "db:schema": "node scripts/gen-local-schema.mjs",
+    "test": "node --test tests/intelligence.test.ts"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

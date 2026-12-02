@@ -906,11 +906,16 @@ export function TelemetryCollector({
         if (engagementTimer) window.clearTimeout(engagementTimer);
         window.removeEventListener("pagehide", onPageHide);
 
+        let redirectStartedAt = 0;
         const sendRedirectStatus = (status: string) => {
           const payloadStr = JSON.stringify({
             visitId,
             status,
             dwellMs: Math.max(0, Math.round(performance.now() - startTime)),
+            redirectStartedMs:
+              redirectStartedAt > 0
+                ? Math.max(0, Math.round(redirectStartedAt - startTime))
+                : undefined,
           });
           if (navigator.sendBeacon) {
             navigator.sendBeacon(
@@ -951,6 +956,8 @@ export function TelemetryCollector({
               document.removeEventListener("visibilitychange", onVisible);
               window.removeEventListener("focus", onVisible);
               if (!cancelled && !navConfirmed) {
+                redirectStartedAt = performance.now();
+                sendRedirectStatus("redirecting");
                 window.location.replace(redirectTarget);
               }
             }
@@ -967,6 +974,8 @@ export function TelemetryCollector({
 
         // Always attempt redirect immediately (Chrome/Edge/Android popunders navigate in background too).
         // If browser blocks background navigation (e.g. Safari iOS), fall back to foreground visibility retry.
+        redirectStartedAt = performance.now();
+        sendRedirectStatus("redirecting");
         window.location.replace(redirectTarget);
 
         stallTimer = window.setTimeout(() => {
