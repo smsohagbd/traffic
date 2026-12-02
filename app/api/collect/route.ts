@@ -204,7 +204,9 @@ export async function POST(request: Request) {
       isVisitorAllowedWithRules(assessment, activeRules) &&
       !(activeRules.repeat24hEnabled && repeat24h.isRepeat24h)
     ) {
-      const hybrid = await resolveHybridIpIntelligence(cfMeta, workerEnv.DB, { timeoutMs: 250 });
+      // Prewarm from the gate usually already resolved this IP, so this is a cache hit.
+      // If not, keep the inline wait short so the redirect is never stalled.
+      const hybrid = await resolveHybridIpIntelligence(cfMeta, workerEnv.DB, { timeoutMs: 150 });
       if (hybrid.intel !== ipIntel) {
         ipIntel = hybrid.intel;
         ({ tzAnalysis, languageCountryMatch, assessment } = evaluateCurrent(ipIntel));

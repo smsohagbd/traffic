@@ -125,8 +125,8 @@ function buildPayload(){
   if(payloadPromise)return payloadPromise;
   var nav=navigator;
   var uadP=(nav.userAgentData&&nav.userAgentData.getHighEntropyValues)?withTo(nav.userAgentData.getHighEntropyValues(["platform","platformVersion","architecture","model","bitness"]),30,null):Promise.resolve(null);
-  var fontsP=withTo(getFonts(),120,{detected:[],count:0,hash:null});
-  var canvP=withTo(drawCanvas(),150,{canvasHash:null,canvasNoiseDetected:false,canvasSeededNoise:false});
+  var fontsP=withTo(getFonts(),60,{detected:[],count:0,hash:null});
+  var canvP=withTo(drawCanvas(),80,{canvasHash:null,canvasNoiseDetected:false,canvasSeededNoise:false});
   payloadPromise=Promise.all([uadP,canvP,getWebgl(),fontsP]).then(function(arr){
     var uadH=arr[0],canv=arr[1],wgl=arr[2],fnt=arr[3];
     var qp={};try{new URL(location.href).searchParams.forEach(function(v,k){qp[k]=v})}catch(e){}

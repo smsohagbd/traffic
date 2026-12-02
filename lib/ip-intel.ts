@@ -160,6 +160,20 @@ export interface FastIpResolution {
 const MEM_IP_CACHE_TTL_MS = 5 * 60 * 1000;
 const memIpCache = new Map<string, { expiresAt: number; intel: IpIntelResult }>();
 
+// In-flight dedupe: if the same unknown IP is looked up by several requests at once,
+// share ONE upstream API call instead of firing N (protects the 45 req/min limit and
+// cuts tail latency). Keyed by IP.
+const inflightHybridLookups = new Map<string, Promise<FastIpResolution>>();
+
+// Prewarm dedupe: the gate page can kick off a background resolve for its own IP while
+// the browser is still collecting the fingerprint; /api/collect then finds it ready.
+const inflightPrewarms = new Map<string, Promise<void>>();
+
+function rememberMemCache(ip: string, intel: IpIntelResult): void {
+  if (memIpCache.size >= 800) memIpCache.clear();
+  memIpCache.set(ip, { expiresAt: Date.now() + MEM_IP_CACHE_TTL_MS, intel });
+}
+
 export async function resolveFastIpIntelligence(
   cfMeta: CloudflareRequestMeta,
   db?: D1Database
@@ -213,8 +227,7 @@ export async function resolveFastIpIntelligence(
           },
           local
         );
-        if (memIpCache.size >= 500) memIpCache.clear();
-        memIpCache.set(ip, { expiresAt: Date.now() + MEM_IP_CACHE_TTL_MS, intel: merged });
+        rememberMemCache(ip, merged);
         return {
           intel: merged,
           cacheHit: true,
@@ -244,34 +257,86 @@ export async function resolveHybridIpIntelligence(
   db?: D1Database,
   options?: { timeoutMs?: number }
 ): Promise<FastIpResolution> {
+  const ip = cfMeta.ipAddress;
   const base = await resolveFastIpIntelligence(cfMeta, db);
 
   // Only spend an API call on unknowns that we can't classify locally.
   const shouldCheck =
-    !base.cacheHit &&
-    base.intel.isKnownAsn === false &&
-    !isPrivateOrLoopbackIp(cfMeta.ipAddress);
+    !base.cacheHit && base.intel.isKnownAsn === false && !isPrivateOrLoopbackIp(ip);
 
   if (!shouldCheck) return base;
 
-  const timeoutMs = options?.timeoutMs ?? 250;
-  try {
-    const remotePromise = fetchIpApiCom(cfMeta.ipAddress);
-    const remote = await Promise.race([
-      remotePromise,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+  // If a prewarm or another concurrent request already started resolving this IP,
+  // reuse that single in-flight lookup instead of firing a second API call.
+  const existing = inflightHybridLookups.get(ip);
+  if (existing) {
+    const shared = await Promise.race([
+      existing.catch(() => base),
+      new Promise<FastIpResolution>((resolve) =>
+        setTimeout(() => resolve(base), options?.timeoutMs ?? 250)
+      ),
     ]);
-    if (!remote) return base;
+    return shared;
+  }
 
+  const lookup = (async (): Promise<FastIpResolution> => {
+    const remote = await fetchIpApiCom(ip);
+    if (!remote) return base;
     const merged = mergeWithLocal(remote, base.intel);
+    rememberMemCache(ip, merged);
     if (db) {
       // Persist so the same unknown IP is not re-checked for 7 days.
-      await upsertIpIntelCache(db, cfMeta.ipAddress, merged, remote.raw).catch(() => {});
+      await upsertIpIntelCache(db, ip, merged, remote.raw).catch(() => {});
     }
     return { intel: merged, cacheHit: false };
+  })();
+
+  inflightHybridLookups.set(ip, lookup);
+  try {
+    return await Promise.race([
+      lookup,
+      new Promise<FastIpResolution>((resolve) =>
+        setTimeout(() => resolve(base), options?.timeoutMs ?? 250)
+      ),
+    ]);
   } catch {
     return base;
+  } finally {
+    // Clear the entry only after the real lookup settles (the race above may return early).
+    lookup.finally(() => inflightHybridLookups.delete(ip));
   }
+}
+
+/**
+ * Fire-and-forget IP resolve started when the gate page is served (middleware).
+ *
+ * The browser then spends ~100-200ms collecting the fingerprint before it POSTs to
+ * /api/collect, which is exactly enough time for the unknown-IP lookup to finish and be
+ * cached. /api/collect then gets a cache hit and redirects almost instantly. This does
+ * NOT block the gate response and never delays the user.
+ */
+export function prewarmIpIntelligence(
+  cfMeta: CloudflareRequestMeta,
+  db?: D1Database,
+  options?: { ipapiIsKey?: string }
+): void {
+  const ip = cfMeta.ipAddress;
+  if (!ip || isPrivateOrLoopbackIp(ip) || inflightPrewarms.has(ip)) return;
+
+  const local = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+
+  const task = (async () => {
+    // Cheap path: already known/cached? Nothing to do.
+    const fast = await resolveFastIpIntelligence(cfMeta, db);
+    if (fast.cacheHit || fast.intel.isKnownAsn !== false) return;
+
+    // Unknown ASN: resolve via the same deduped hybrid path so /api/collect shares it.
+    await resolveHybridIpIntelligence(cfMeta, db, { timeoutMs: 1200 }).catch(() => undefined);
+    void local;
+  })().catch(() => undefined);
+
+  inflightPrewarms.set(ip, task);
+  task.finally(() => inflightPrewarms.delete(ip));
 }
 
 /**

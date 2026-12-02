@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { env } from "@/lib/env";
 import { buildFastGateHtml } from "@/lib/fast-gate-html";
 import { buildLanderHtml } from "@/lib/lander-html";
+import { extractCloudflareRequestMeta } from "@/lib/cf-request";
+import { prewarmIpIntelligence } from "@/lib/ip-intel";
 import {
   getRedirectLinkBySlug,
   getRedirectSettings,
@@ -15,7 +17,21 @@ export const config = {
 
 const LANDER_CACHE_CONTROL = "public, max-age=120, s-maxage=600, stale-while-revalidate=86400";
 
-function fastGateResponse(slug?: string): NextResponse {
+// Kick off a background IP resolve the moment the gate is served, so the unknown-IP
+// lookup overlaps with the browser fingerprint collection and /api/collect gets a cache
+// hit. Never awaited — it cannot delay the gate response.
+function prewarmForRequest(request: NextRequest, db: D1Database): void {
+  try {
+    void extractCloudflareRequestMeta(request).then((meta) => {
+      prewarmIpIntelligence(meta, db, { ipapiIsKey: process.env.IPAPI_IS_KEY });
+    }).catch(() => {});
+  } catch {
+    // ignore
+  }
+}
+
+function fastGateResponse(slug?: string, request?: NextRequest): NextResponse {
+  if (request) prewarmForRequest(request, (env as unknown as Env).DB);
   return new NextResponse(buildFastGateHtml(slug), {
     status: 200,
     headers: {
@@ -168,7 +184,7 @@ export async function middleware(request: NextRequest) {
       return landerResponse(request, link.slug, link.bot_fallback_url || "/blog");
     }
 
-    return fastGateResponse(slug);
+    return fastGateResponse(slug, request);
   }
 
   // Root / gate check
@@ -179,7 +195,7 @@ export async function middleware(request: NextRequest) {
       settings.mainRedirectEnabled &&
       (settings.rootGateMode === "always" || hasCampaignTrackingParams(url.searchParams))
     ) {
-      return fastGateResponse(undefined);
+      return fastGateResponse(undefined, request);
     }
   }
 
