@@ -586,13 +586,17 @@ export function evaluateTrafficTrust(params: {
         penalty: 55,
       });
     } else if (renderer && MILD_SOFTWARE_GPU_PATTERNS.some((p) => p.test(renderer))) {
+      // "Microsoft Basic Render Driver" is extremely common on REAL Windows desktops when
+      // Chrome hardware acceleration is off (battery saver, driver glitch) or over RDP/VM.
+      // On its own it must NOT push a real PC toward a bot verdict, so this is an info-level
+      // signal (no meaningful penalty) that still lets other genuine bot checks fire.
       addFlag({
         code: "BASIC_RENDER_DRIVER_GPU",
         category: "device",
-        severity: "medium",
+        severity: "info",
         title: "Basic Software GPU (Hardware Acceleration Off or RDP/VM)",
-        detail: `WebGL reports "${renderer}" — common when Chrome graphics acceleration is disabled or inside Windows VMs/RDP.`,
-        penalty: 25,
+        detail: `WebGL reports "${renderer}" - common when Chrome graphics acceleration is disabled or inside Windows VMs/RDP.`,
+        penalty: 5,
       });
     } else if (!client.graphics.webglHash && parsedUa.deviceType !== "bot") {
       addFlag({

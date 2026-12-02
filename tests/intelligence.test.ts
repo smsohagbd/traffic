@@ -423,6 +423,71 @@ test("Windows user with Basic Render Driver and clean residential IP still passe
   assert.ok(res.trustScore >= 90, `Expected >=90, got ${res.trustScore}`);
 });
 
+test("Real Chrome + AMD PC with Basic Render Driver and a soft behavior flag is NOT a bot", () => {
+  const cfMeta = makeCfMeta({
+    ipAddress: "202.181.6.120",
+    asn: 58717,
+    asOrganization: "Link3 Technologies Ltd",
+    headers: {
+      ...makeCfMeta().headers,
+      userAgent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    },
+  });
+  const ipIntel = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+  const client = makeClient({
+    navigator: {
+      ...makeClient().navigator,
+      userAgent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      platform: "Win32",
+      maxTouchPoints: 0,
+      hardwareConcurrency: 12,
+      deviceMemory: 16,
+    },
+    graphics: {
+      ...makeClient().graphics,
+      webglUnmaskedVendor: "Google Inc. (Microsoft)",
+      webglUnmaskedRenderer:
+        "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    },
+    fonts: { detected: ["Segoe UI", "Arial", "Consolas", "Calibri"], count: 4, hash: "win11fonts" },
+    screen: {
+      ...makeClient().screen,
+      width: 1920,
+      height: 1080,
+      availWidth: 1920,
+      availHeight: 1040,
+      innerWidth: 1280,
+      innerHeight: 720,
+      outerWidth: 1296,
+      outerHeight: 790,
+    },
+    behavior: {
+      ...makeClient().behavior,
+      visibilityState: "hidden",
+      wasFocused: false,
+    },
+  });
+  const tzAnalysis = analyzeTimezoneConsistency(client.timezone.iana, client.timezone.offsetMinutes, cfMeta.timezone);
+  const res = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis,
+    languageCountryMatch: true,
+    client,
+    jsExecuted: true,
+  });
+
+  // The Basic Render Driver flag must be info-level and must not, together with a soft
+  // behavior flag, turn a clean residential Windows PC into a bot.
+  const gpuFlag = res.flags.find((f) => f.code === "BASIC_RENDER_DRIVER_GPU");
+  assert.ok(gpuFlag, "expected BASIC_RENDER_DRIVER_GPU flag");
+  assert.equal(gpuFlag.severity, "info");
+  assert.notEqual(res.verdict, "LIKELY_FAKE_BOT");
+  assert.ok(res.trustScore >= 60, `Expected >=60, got ${res.trustScore}`);
+});
+
 test("Anti-detect profile hiding webdriver is still caught via seeded canvas noise, OS/font/GPU mismatch, and UA version mismatch", () => {
   const cfMeta = makeCfMeta({
     ipAddress: "95.142.10.20",
