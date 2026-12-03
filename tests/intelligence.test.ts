@@ -894,7 +894,8 @@ test("Android Chrome background popunder with outerWidth=0 and innerWidth>0 pass
 
 test("Fast HTML gate renders lightweight standalone gate without Next.js chunks", () => {
   const html = buildFastGateHtml("xu528p");
-  assert.ok(html.length < 15_000, `Expected compact <15KB HTML, got ${html.length}`);
+  // Still tiny vs Next.js (~350KB); the extra room covers real audio + math fingerprint probes.
+  assert.ok(html.length < 18_000, `Expected compact <18KB HTML, got ${html.length}`);
   assert.ok(html.includes('content="strict-origin-when-cross-origin"'));
   assert.ok(html.includes("/api/collect"));
   assert.ok(html.includes("/api/collect/redirect-status"));

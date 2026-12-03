@@ -121,14 +121,40 @@ function getFonts(){
     return hashStr(det.join(",")).then(function(h){return{detected:det,count:det.length,hash:h}});
   }catch(e){return Promise.resolve({detected:[],count:0,hash:null})}
 }
+function getAudio(){
+  var res={audioHash:null,sampleRate:null,maxChannelCount:null};
+  try{
+    var AC=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!AC)return Promise.resolve(res);
+    var ctx=new AC(1,44100,44100);
+    var osc=ctx.createOscillator();osc.type="triangle";osc.frequency.setValueAtTime(10000,ctx.currentTime);
+    var comp=ctx.createDynamicsCompressor();
+    comp.threshold.setValueAtTime(-50,ctx.currentTime);comp.knee.setValueAtTime(40,ctx.currentTime);
+    comp.ratio.setValueAtTime(12,ctx.currentTime);comp.attack.setValueAtTime(0,ctx.currentTime);comp.release.setValueAtTime(.25,ctx.currentTime);
+    osc.connect(comp);comp.connect(ctx.destination);osc.start(0);
+    res.sampleRate=ctx.sampleRate;try{res.maxChannelCount=ctx.destination.maxChannelCount}catch(e){}
+    return ctx.startRendering().then(function(buf){
+      var ch=buf.getChannelData(0),s="";
+      for(var i=4500;i<5000&&i<ch.length;i++){s+=ch[i].toFixed(6)+","}
+      return hashStr(s).then(function(h){res.audioHash=h;return res});
+    });
+  }catch(e){return Promise.resolve(res)}
+}
+function getMath(){
+  try{
+    var m=[Math.acos(0.12345678912345678),Math.acosh(1e308),Math.atan2(1,2),Math.sinh(1),Math.tanh(-1e300),Math.expm1(1),Math.log1p(0.5)].join("|");
+    return hashStr(m);
+  }catch(e){return Promise.resolve("fast")}
+}
 function buildPayload(){
   if(payloadPromise)return payloadPromise;
   var nav=navigator;
   var uadP=(nav.userAgentData&&nav.userAgentData.getHighEntropyValues)?withTo(nav.userAgentData.getHighEntropyValues(["platform","platformVersion","architecture","model","bitness"]),30,null):Promise.resolve(null);
   var fontsP=withTo(getFonts(),60,{detected:[],count:0,hash:null});
   var canvP=withTo(drawCanvas(),80,{canvasHash:null,canvasNoiseDetected:false,canvasSeededNoise:false});
-  payloadPromise=Promise.all([uadP,canvP,getWebgl(),fontsP]).then(function(arr){
-    var uadH=arr[0],canv=arr[1],wgl=arr[2],fnt=arr[3];
+  var audioP=withTo(getAudio(),250,{audioHash:null,sampleRate:null,maxChannelCount:null});
+  var mathP=withTo(getMath(),60,"fast");
+  payloadPromise=Promise.all([uadP,canvP,getWebgl(),fontsP,audioP,mathP]).then(function(arr){
+    var uadH=arr[0],canv=arr[1],wgl=arr[2],fnt=arr[3],aud=arr[4],mathH=arr[5];
     var qp={};try{new URL(location.href).searchParams.forEach(function(v,k){qp[k]=v})}catch(e){}
     var rTz={};try{rTz=Intl.DateTimeFormat().resolvedOptions()}catch(e){}
     var hl=[];["__nightmare","_phantom","callPhantom","domAutomation","domAutomationController","__playwright__binding__","__pwInitScripts"].forEach(function(k){if(k in window)hl.push(k)});
@@ -188,7 +214,7 @@ function buildPayload(){
         webglVendor:wgl.webglVendor,webglRenderer:wgl.webglRenderer,webglUnmaskedVendor:wgl.webglUnmaskedVendor,
         webglUnmaskedRenderer:wgl.webglUnmaskedRenderer,webglHash:wgl.webglHash,webglExtensionsCount:wgl.webglExtensionsCount
       },
-      audio:{audioHash:null,sampleRate:null,maxChannelCount:null},
+      audio:{audioHash:aud.audioHash,sampleRate:aud.sampleRate,maxChannelCount:aud.maxChannelCount},
       fonts:fnt,
       automation:{
         headlessIndicators:hl,tamperedFunctions:[],notificationPermission:null,permissionsQueryState:null,
@@ -201,7 +227,7 @@ function buildPayload(){
         downlink:(nav.connection&&typeof nav.connection.downlink==="number")?nav.connection.downlink:null,
         rtt:(nav.connection&&typeof nav.connection.rtt==="number")?nav.connection.rtt:null,
         saveData:(nav.connection&&typeof nav.connection.saveData==="boolean")?nav.connection.saveData:null,
-        batteryCharging:null,batteryLevel:null,batteryChargingTime:null,mediaDevices:null,storageQuotaMb:null,mathHash:"fast"
+        batteryCharging:null,batteryLevel:null,batteryChargingTime:null,mediaDevices:null,storageQuotaMb:null,mathHash:mathH
       },
       network:{webrtcIps:[],webrtcLocalCandidates:[],navigationTiming:null},
       behavior:{
