@@ -297,6 +297,7 @@ export interface VisitRecord {
   redirected_to: string | null;
   route_decision?: string | null;
   redirect_status?: string | null;
+  redirect_started_ms?: number | null;
   redirect_confirmed_at?: number | null;
   fingerprint_hash: string | null;
   canvas_hash: string | null;

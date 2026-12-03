@@ -244,6 +244,25 @@ export function VisitDetailModal({
                   <InfoRow label="JS Executed" value={visit.js_executed ? "Yes" : "No (Noscript)"} />
                   <InfoRow label="Client Collect Time" value={raw.timing?.clientCollectMs !== null && raw.timing?.clientCollectMs !== undefined ? `${raw.timing.clientCollectMs} ms` : null} mono />
                   <InfoRow label="Server Edge Time" value={raw.timing?.serverProcessingMs !== null && raw.timing?.serverProcessingMs !== undefined ? `${raw.timing.serverProcessingMs} ms` : null} mono />
+                  <InfoRow
+                    label="Redirect Triggered"
+                    value={
+                      visit.redirect_started_ms !== null && visit.redirect_started_ms !== undefined
+                        ? `${visit.redirect_started_ms} ms`
+                        : null
+                    }
+                    mono
+                  />
+                  <InfoRow
+                    label="Redirect Confirmed"
+                    value={
+                      visit.redirect_confirmed_at && visit.redirect_confirmed_at > visit.created_at
+                        ? `${visit.redirect_confirmed_at - visit.created_at} ms`
+                        : null
+                    }
+                    mono
+                  />
+                  <InfoRow label="Redirect Status" value={visit.redirect_status ?? null} mono />
                   <InfoRow label="Dwell Time" value={`${visit.dwell_ms} ms`} mono />
                   <InfoRow label="Mouse Moves" value={visit.mouse_moves} mono />
                   <InfoRow label="Clicks" value={visit.clicks} mono />
