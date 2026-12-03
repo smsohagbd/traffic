@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyFromAsnAndOrg, mergeRemoteIntelResults } from "../lib/ip-intel.ts";
+import { lookupLocalGeoIp } from "../lib/geoip-mmdb.ts";
 import { analyzeTimezoneConsistency, checkLanguageCountryMatch } from "../lib/timezone-scoring.ts";
 import { analyzeWebRtcLeak, evaluateTrafficTrust } from "../lib/scorer.ts";
 import {
@@ -1114,4 +1115,14 @@ test("Real iOS mobile WebKit with pixel jitter and Samsung Internet hidden 0x0 p
   });
   assert.equal(samRes.verdict, "REAL_HUMAN");
   assert.ok(samRes.trustScore >= 90, `Expected Samsung >=90, got ${samRes.trustScore}`);
+});
+
+test("Local GeoLite2 MMDB reader handles missing/invalid IPs gracefully and resolves 8.8.8.8 when DB exists", () => {
+  assert.equal(lookupLocalGeoIp(""), null);
+  assert.equal(lookupLocalGeoIp("127.0.0.1"), null);
+  const googleDns = lookupLocalGeoIp("8.8.8.8");
+  if (googleDns) {
+    assert.equal(googleDns.country, "US");
+    assert.equal(googleDns.asn, 15169);
+  }
 });

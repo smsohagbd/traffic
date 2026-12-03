@@ -23,6 +23,7 @@ next-env.d.ts
 
 # Local data / SQLite DB
 /data/
+*.mmdb
 *.db
 *.db-wal
 *.db-shm

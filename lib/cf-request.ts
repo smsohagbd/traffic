@@ -1,4 +1,5 @@
 import type { CloudflareRequestMeta } from "./types";
+import { lookupLocalGeoIp } from "./geoip-mmdb";
 
 const DEFAULT_GEO_ENDPOINT = "http://ip-api.com/json";
 
@@ -114,18 +115,33 @@ export async function extractCloudflareRequestMeta(request: Request): Promise<Cl
   // IP-intelligence layer (ipapi.is / ip-api.com) which is already cached in D1. An inline
   // lookup is opt-in only, to avoid adding latency and burning the free API quota on every
   // single request. Enable with GEO_LOOKUP_ON_REQUEST=1 when you have no other geo source.
+  const localGeo =
+    !cf.country && looksLikePublicIp(ipAddress) ? lookupLocalGeoIp(ipAddress) : null;
+
   const inlineGeoEnabled = process.env.GEO_LOOKUP_ON_REQUEST === "1";
   let geo: GeoLookup | null = null;
-  if (inlineGeoEnabled && !cf.country && !headerCountry && looksLikePublicIp(ipAddress)) {
+  if (
+    inlineGeoEnabled &&
+    !cf.country &&
+    !headerCountry &&
+    !localGeo?.country &&
+    looksLikePublicIp(ipAddress)
+  ) {
     geo = await lookupGeo(ipAddress);
   }
 
-  const lat = cf.latitude !== undefined ? Number(cf.latitude) : geo?.lat ?? null;
-  const lon = cf.longitude !== undefined ? Number(cf.longitude) : geo?.lon ?? null;
+  const lat =
+    cf.latitude !== undefined
+      ? Number(cf.latitude)
+      : localGeo?.latitude ?? geo?.lat ?? null;
+  const lon =
+    cf.longitude !== undefined
+      ? Number(cf.longitude)
+      : localGeo?.longitude ?? geo?.lon ?? null;
   const asn =
     cf.asn !== undefined
       ? Number(cf.asn)
-      : headerAsn ?? parseAsn(geo?.as) ?? null;
+      : headerAsn ?? localGeo?.asn ?? parseAsn(geo?.as) ?? null;
   const rtt = cf.clientTcpRtt !== undefined ? Number(cf.clientTcpRtt) : null;
   const botScore =
     cf.botManagement && typeof cf.botManagement.score === "number" ? cf.botManagement.score : null;
@@ -133,20 +149,36 @@ export async function extractCloudflareRequestMeta(request: Request): Promise<Cl
   return {
     ipAddress,
     ipVersion: ipVersionOf(ipAddress),
-    country: typeof cf.country === "string" ? cf.country : headerCountry ?? geo?.country ?? null,
-    region: typeof cf.region === "string" ? cf.region : geo?.regionName ?? geo?.region ?? null,
-    regionCode: typeof cf.regionCode === "string" ? cf.regionCode : geo?.region ?? null,
-    city: typeof cf.city === "string" ? cf.city : geo?.city ?? null,
-    postalCode: typeof cf.postalCode === "string" ? cf.postalCode : geo?.zip ?? null,
-    continent: typeof cf.continent === "string" ? cf.continent : null,
+    country:
+      typeof cf.country === "string"
+        ? cf.country
+        : headerCountry ?? localGeo?.country ?? geo?.country ?? null,
+    region:
+      typeof cf.region === "string"
+        ? cf.region
+        : localGeo?.region ?? geo?.regionName ?? geo?.region ?? null,
+    regionCode:
+      typeof cf.regionCode === "string"
+        ? cf.regionCode
+        : localGeo?.regionCode ?? geo?.region ?? null,
+    city: typeof cf.city === "string" ? cf.city : localGeo?.city ?? geo?.city ?? null,
+    postalCode:
+      typeof cf.postalCode === "string"
+        ? cf.postalCode
+        : localGeo?.postalCode ?? geo?.zip ?? null,
+    continent:
+      typeof cf.continent === "string" ? cf.continent : localGeo?.continent ?? null,
     latitude: lat !== null && Number.isFinite(lat) ? lat : null,
     longitude: lon !== null && Number.isFinite(lon) ? lon : null,
-    timezone: typeof cf.timezone === "string" ? cf.timezone : geo?.timezone ?? null,
+    timezone:
+      typeof cf.timezone === "string"
+        ? cf.timezone
+        : localGeo?.timezone ?? geo?.timezone ?? null,
     asn: asn !== null && Number.isFinite(asn) ? asn : null,
     asOrganization:
       typeof cf.asOrganization === "string"
         ? cf.asOrganization
-        : geo?.asname ?? geo?.isp ?? geo?.org ?? null,
+        : localGeo?.asOrganization ?? geo?.asname ?? geo?.isp ?? geo?.org ?? null,
     colo: typeof cf.colo === "string" ? cf.colo : null,
     httpProtocol: typeof cf.httpProtocol === "string" ? cf.httpProtocol : null,
     tlsVersion: typeof cf.tlsVersion === "string" ? cf.tlsVersion : null,

@@ -4,6 +4,7 @@
   "private": true,
   "packageManager": "npm",
   "dependencies": {
+    "mmdb-lib": "^3.0.5",
     "react": "latest",
     "react-dom": "latest",
     "react-server-dom-webpack": "latest",
@@ -26,6 +27,7 @@
     "build": "vite build",
     "start": "node dist/standalone/server.js",
     "db:schema": "node scripts/gen-local-schema.mjs",
+    "geoip:download": "node scripts/download-geoip.mjs",
     "test": "node --test tests/intelligence.test.ts"
   },
   "engines": {
