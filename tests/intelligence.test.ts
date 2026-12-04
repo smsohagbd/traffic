@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyFromAsnAndOrg, mergeRemoteIntelResults } from "../lib/ip-intel.ts";
+import { classifyFromAsnAndOrg, classifyIpApiIsPayload, mergeRemoteIntelResults } from "../lib/ip-intel.ts";
 import { lookupLocalGeoIp } from "../lib/geoip-mmdb.ts";
 import { analyzeTimezoneConsistency, checkLanguageCountryMatch } from "../lib/timezone-scoring.ts";
 import { analyzeWebRtcLeak, evaluateTrafficTrust } from "../lib/scorer.ts";
@@ -206,6 +206,35 @@ test("ASN classifier identifies datacenter, VPN, and mobile residential networks
   assert.equal(aws.isKnownAsn, true);
   assert.equal(nord.isKnownAsn, true);
   assert.equal(gp.isKnownAsn, true);
+});
+
+test("ipapi.is: mobile ISP with hosting-registered ASN is NOT datacenter (AS29447 Iliad)", () => {
+  // Real payload shape for AS29447: ASN registered to Scaleway (asn.type=hosting) but the
+  // actual customers are Iliad Italia mobile users (is_datacenter:false, is_mobile:true).
+  const r = classifyIpApiIsPayload({
+    is_datacenter: false,
+    is_mobile: true,
+    is_vpn: false,
+    is_proxy: false,
+    is_crawler: false,
+    asn: { asn: 29447, type: "hosting", org: "Scaleway SAS" },
+    company: { type: "isp", name: "Iliad Italia S.p.A" },
+    location: { city: "Milan", country_code: "IT", timezone: "Europe/Rome" },
+  });
+  assert.equal(r.isDatacenter, false, "mobile ISP must not be datacenter");
+  assert.equal(r.isMobileCarrier, true);
+  assert.equal(r.ipType, "mobile");
+
+  // A genuine datacenter (explicit is_datacenter:true) must still be datacenter.
+  const dc = classifyIpApiIsPayload({
+    is_datacenter: true,
+    is_mobile: false,
+    asn: { asn: 16509, type: "hosting", org: "Amazon" },
+    company: { type: "hosting", name: "AWS" },
+    location: { country_code: "US", timezone: "America/New_York" },
+  });
+  assert.equal(dc.isDatacenter, true);
+  assert.equal(dc.ipType, "datacenter");
 });
 
 test("Hybrid classifier flags unknown ASNs (ip-api candidates) vs known ISPs", () => {

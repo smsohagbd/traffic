@@ -584,52 +584,65 @@ async function fetchIpApiIs(ip: string, key?: string): Promise<IpIntelResult | n
     const data = (await res.json()) as Record<string, any>;
     if (!data || data.error) return null;
 
-    const asnType = String(data.asn?.type || data.company?.type || "").toLowerCase();
-    const isTor = Boolean(data.is_tor);
-    const isVpn = Boolean(data.is_vpn);
-    const isProxy = Boolean(data.is_proxy);
-    const isCrawler = Boolean(data.is_crawler);
-    const isDatacenter = Boolean(data.is_datacenter) || asnType === "hosting";
-    const isMobile = Boolean(data.is_mobile);
-    const isResidential = !isDatacenter && !isVpn && !isProxy && !isTor && (asnType === "isp" || isMobile);
-
-    let ipType: IpType = "unknown";
-    if (isTor) ipType = "tor";
-    else if (isVpn) ipType = "vpn";
-    else if (isProxy) ipType = "proxy";
-    else if (isCrawler) ipType = "crawler";
-    else if (isDatacenter) ipType = "datacenter";
-    else if (isMobile) ipType = "mobile";
-    else if (isResidential) ipType = "residential";
-    else if (asnType === "business" || asnType === "education" || asnType === "government") ipType = "business";
-
-    const providerName =
-      data.vpn?.service ||
-      data.datacenter?.datacenter ||
-      data.company?.name ||
-      data.asn?.org ||
-      null;
-
-    return {
-      ipType,
-      isDatacenter,
-      isResidential,
-      isMobileCarrier: isMobile,
-      isVpn,
-      isProxy,
-      isTor,
-      isCrawler,
-      providerName,
-      source: key ? "ipapi.is" : "ipapi.is_anon",
-      asn: typeof data.asn?.asn === "number" ? data.asn.asn : null,
-      asOrg: data.asn?.org ?? data.company?.name ?? null,
-      timezone: data.location?.timezone ?? null,
-      countryCode: data.location?.country_code ?? null,
-      raw: data,
-    };
+    const c = classifyIpApiIsPayload(data);
+    return { ...c, source: key ? "ipapi.is" : "ipapi.is_anon", raw: data };
   } catch {
     return null;
   }
+}
+
+/**
+ * Classify an ipapi.is response payload into an IpIntelResult (pure, no raw/source fields).
+ *
+ * Key rule: ipapi.is's `asn.type` describes the ASN's registered holder, which can be a
+ * hosting/reseller even when the actual customers are a mobile ISP. Example: AS29447 is
+ * registered to "Scaleway SAS" (asn.type=hosting) but serves Iliad Italia mobile users
+ * (is_datacenter:false, is_mobile:true, company.type=isp). Trusting asn.type here flagged
+ * real mobile traffic as DATACENTER -> BOT FALLBACK -> traffic loss. So explicit flags win.
+ */
+export function classifyIpApiIsPayload(
+  data: Record<string, any>
+): Omit<IpIntelResult, "source" | "raw"> {
+  const asnType = String(data.company?.type || data.asn?.type || "").toLowerCase();
+  const isTor = Boolean(data.is_tor);
+  const isVpn = Boolean(data.is_vpn);
+  const isProxy = Boolean(data.is_proxy);
+  const isCrawler = Boolean(data.is_crawler);
+  const explicitDc = typeof data.is_datacenter === "boolean" ? data.is_datacenter : null;
+  const explicitMobile = typeof data.is_mobile === "boolean" ? data.is_mobile : null;
+  const isDatacenter =
+    explicitDc === true ? true : explicitMobile === true ? false : asnType === "hosting";
+  const isMobile = explicitMobile === true;
+  const isResidential = !isDatacenter && !isVpn && !isProxy && !isTor && (asnType === "isp" || isMobile);
+
+  let ipType: IpType = "unknown";
+  if (isTor) ipType = "tor";
+  else if (isVpn) ipType = "vpn";
+  else if (isProxy) ipType = "proxy";
+  else if (isCrawler) ipType = "crawler";
+  else if (isDatacenter) ipType = "datacenter";
+  else if (isMobile) ipType = "mobile";
+  else if (isResidential) ipType = "residential";
+  else if (asnType === "business" || asnType === "education" || asnType === "government") ipType = "business";
+
+  const providerName =
+    data.vpn?.service || data.datacenter?.datacenter || data.company?.name || data.asn?.org || null;
+
+  return {
+    ipType,
+    isDatacenter,
+    isResidential,
+    isMobileCarrier: isMobile,
+    isVpn,
+    isProxy,
+    isTor,
+    isCrawler,
+    providerName,
+    asn: typeof data.asn?.asn === "number" ? data.asn.asn : null,
+    asOrg: data.asn?.org ?? data.company?.name ?? null,
+    timezone: data.location?.timezone ?? null,
+    countryCode: data.location?.country_code ?? null,
+  };
 }
 
 export async function fetchFastKeyedIpIntel(
