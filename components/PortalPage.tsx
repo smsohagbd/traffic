@@ -71,7 +71,11 @@ export function PortalPage({
                 <a
                   href={link.url}
                   target="_blank"
-                  rel="noopener noreferrer nofollow"
+                  // NOTE: keep "nofollow" but NOT "noreferrer" — noreferrer suppresses the
+                  // Referer header entirely. With strict-origin-when-cross-origin the
+                  // destination receives only this site's origin (https://domain.com/), no
+                  // path/query, which is exactly the "main domain as referrer" requirement.
+                  rel="noopener nofollow"
                   referrerPolicy="strict-origin-when-cross-origin"
                   className="flex items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm font-semibold text-sky-300 transition hover:border-sky-500 hover:bg-slate-800 hover:text-sky-200"
                 >
