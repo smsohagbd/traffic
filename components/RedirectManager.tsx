@@ -99,6 +99,13 @@ export function RedirectManager({
     stripIncomingParams: true,
     customTagParams: "",
     cfOnlyMode: true,
+    portalConfig: {
+      heading: "18+ Adult Inventory",
+      description: "",
+      links: [],
+      adCode: "",
+      showAgeNotice: true,
+    },
     updatedAt: 0,
   });
   const [links, setLinks] = useState<RedirectLink[]>([]);

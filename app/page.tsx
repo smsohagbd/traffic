@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { env } from "@/lib/env";
 import { RedirectScreen } from "@/components/RedirectScreen";
-import { renderSinglePageSite } from "@/components/SinglePageServer";
+import { PortalPage } from "@/components/PortalPage";
 import { getRedirectSettings, hasCampaignTrackingParams } from "@/lib/redirects-db";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +19,8 @@ export async function generateMetadata({
     settings.mainRedirectEnabled &&
     (settings.rootGateMode === "always" || hasCampaignTrackingParams(sp));
 
+  const portal = settings.portalConfig;
+
   if (shouldRunGate) {
     return {
       title: "Redirecting...",
@@ -28,7 +30,10 @@ export async function generateMetadata({
   }
 
   return {
+    title: portal.heading,
+    description: portal.description.slice(0, 160),
     referrer: "strict-origin-when-cross-origin",
+    robots: "noindex, nofollow",
   };
 }
 
@@ -50,5 +55,7 @@ export default async function HomePage({
     return <RedirectScreen />;
   }
 
-  return renderSinglePageSite(workerEnv.DB);
+  return (
+    <PortalPage portal={settings.portalConfig} customHeadCode={settings.customHeadCode} />
+  );
 }

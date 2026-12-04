@@ -1,5 +1,7 @@
 import type {
   LinkFunnelMode,
+  PortalConfig,
+  PortalLink,
   RedirectLink,
   RedirectLinkDetailStats,
   RedirectSettings,
@@ -221,7 +223,64 @@ interface RedirectSettingsRow {
   custom_tag_params?: string | null;
   custom_head_code?: string | null;
   cf_only_mode?: number | null;
+  portal_config_json?: string | null;
   updated_at: number;
+}
+
+export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
+  heading: "18+ Adult Inventory",
+  description:
+    "This is an adult inventory directory. Browse the links below and continue to your destination. All links open external partner pages.",
+  links: [
+    { label: "Click Here", url: "" },
+    { label: "Link 1", url: "" },
+    { label: "Link 2", url: "" },
+  ],
+  adCode: "",
+  showAgeNotice: true,
+};
+
+/** Normalize/sanitize an incoming portal config from the admin API. */
+export function normalizePortalConfig(input: unknown): PortalConfig {
+  const src = (input ?? {}) as Partial<PortalConfig>;
+  const rawLinks = Array.isArray(src.links) ? src.links : [];
+  const links: PortalLink[] = rawLinks
+    .slice(0, 100)
+    .map((l) => ({
+      label: String((l as PortalLink)?.label ?? "").trim().slice(0, 80),
+      url: String((l as PortalLink)?.url ?? "").trim().slice(0, 2000),
+    }))
+    // keep only rows that have a destination and a safe URL
+    .filter((l) => l.url.length > 0 && isSafeDestination(l.url));
+  return {
+    heading: String(src.heading ?? "").trim().slice(0, 160) || DEFAULT_PORTAL_CONFIG.heading,
+    description: String(src.description ?? "").trim().slice(0, 4000),
+    links,
+    adCode: String(src.adCode ?? "").trim().slice(0, 32_000),
+    showAgeNotice: typeof src.showAgeNotice === "boolean" ? src.showAgeNotice : true,
+  };
+}
+
+export function parsePortalConfig(raw: string | null | undefined): PortalConfig {
+  if (!raw || !raw.trim()) return { ...DEFAULT_PORTAL_CONFIG, links: DEFAULT_PORTAL_CONFIG.links.map((l) => ({ ...l })) };
+  try {
+    const parsed = JSON.parse(raw) as Partial<PortalConfig>;
+    const links = Array.isArray(parsed.links)
+      ? parsed.links
+          .filter((l): l is PortalLink => Boolean(l) && typeof l === "object")
+          .map((l) => ({ label: String((l as PortalLink).label ?? ""), url: String((l as PortalLink).url ?? "") }))
+      : DEFAULT_PORTAL_CONFIG.links.map((l) => ({ ...l }));
+    return {
+      heading: typeof parsed.heading === "string" ? parsed.heading : DEFAULT_PORTAL_CONFIG.heading,
+      description:
+        typeof parsed.description === "string" ? parsed.description : DEFAULT_PORTAL_CONFIG.description,
+      links,
+      adCode: typeof parsed.adCode === "string" ? parsed.adCode : "",
+      showAgeNotice: typeof parsed.showAgeNotice === "boolean" ? parsed.showAgeNotice : true,
+    };
+  } catch {
+    return { ...DEFAULT_PORTAL_CONFIG, links: DEFAULT_PORTAL_CONFIG.links.map((l) => ({ ...l })) };
+  }
 }
 
 // Short TTL: middleware and API routes are separate module instances, so an admin change
@@ -258,6 +317,7 @@ export async function getRedirectSettings(db: D1Database): Promise<RedirectSetti
       customTagParams: "",
       customHeadCode: "",
       cfOnlyMode: true,
+      portalConfig: parsePortalConfig(""),
       updatedAt: 0,
     };
     cachedSettings = { expiresAt: now + REDIRECT_CONFIG_CACHE_TTL_MS, value: fallback };
@@ -291,6 +351,7 @@ export async function getRedirectSettings(db: D1Database): Promise<RedirectSetti
       row.cf_only_mode !== undefined && row.cf_only_mode !== null
         ? Boolean(row.cf_only_mode)
         : true,
+    portalConfig: parsePortalConfig(row.portal_config_json),
     updatedAt: Number(row.updated_at ?? 0),
   };
   cachedSettings = { expiresAt: now + REDIRECT_CONFIG_CACHE_TTL_MS, value: parsed };
@@ -385,6 +446,9 @@ export async function updateRedirectSettings(
   const nextCfOnlyMode =
     typeof patch.cfOnlyMode === "boolean" ? patch.cfOnlyMode : current.cfOnlyMode;
 
+  const nextPortalConfig =
+    patch.portalConfig !== undefined ? normalizePortalConfig(patch.portalConfig) : current.portalConfig;
+
   const now = Date.now();
   await db
     .prepare(
@@ -392,8 +456,9 @@ export async function updateRedirectSettings(
         id, global_enabled, main_redirect_enabled, main_target_url,
         min_trust_score, require_real_human, preserve_query_params,
         root_gate_mode, bot_fallback_url, repeat_24h_enabled, repeat_24h_limit, repeat_24h_url,
-        strip_incoming_params, custom_tag_params, custom_head_code, cf_only_mode, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        strip_incoming_params, custom_tag_params, custom_head_code, cf_only_mode,
+        portal_config_json, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         global_enabled = excluded.global_enabled,
         main_redirect_enabled = excluded.main_redirect_enabled,
@@ -410,6 +475,7 @@ export async function updateRedirectSettings(
         custom_tag_params = excluded.custom_tag_params,
         custom_head_code = excluded.custom_head_code,
         cf_only_mode = excluded.cf_only_mode,
+        portal_config_json = excluded.portal_config_json,
         updated_at = excluded.updated_at`
     )
     .bind(
@@ -428,6 +494,7 @@ export async function updateRedirectSettings(
       nextCustomTags,
       nextCustomHeadCode,
       nextCfOnlyMode ? 1 : 0,
+      JSON.stringify(nextPortalConfig),
       now
     )
     .run();
@@ -448,6 +515,7 @@ export async function updateRedirectSettings(
     customTagParams: nextCustomTags,
     customHeadCode: nextCustomHeadCode,
     cfOnlyMode: nextCfOnlyMode,
+    portalConfig: nextPortalConfig,
     updatedAt: now,
   };
 }

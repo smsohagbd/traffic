@@ -63,6 +63,10 @@ export async function PUT(request: Request) {
       customTagParams: typeof body.customTagParams === "string" ? body.customTagParams : undefined,
       customHeadCode: typeof body.customHeadCode === "string" ? body.customHeadCode : undefined,
       cfOnlyMode: typeof body.cfOnlyMode === "boolean" ? body.cfOnlyMode : undefined,
+      portalConfig:
+        body.portalConfig && typeof body.portalConfig === "object"
+          ? (body.portalConfig as Parameters<typeof updateRedirectSettings>[1]["portalConfig"])
+          : undefined,
     });
 
     return Response.json({ ok: true, settings });

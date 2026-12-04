@@ -383,6 +383,26 @@ export interface VisitRecord {
 
 export type RootGateMode = "params_only" | "always";
 
+export interface PortalLink {
+  label: string;
+  url: string;
+}
+
+/**
+ * Home portal (adult-friendly link directory). No explicit content — just a heading,
+ * short description, a configurable list of "smart link" buttons, and an optional body
+ * ad snippet (e.g. Adsterra popunder). Rendered on `/` when the gate is not active.
+ */
+export interface PortalConfig {
+  heading: string;
+  description: string;
+  links: PortalLink[];
+  /** Raw HTML/JS snippet rendered in the portal body (Adsterra popunder etc.). */
+  adCode: string;
+  /** Show an "18+ only" notice. */
+  showAgeNotice: boolean;
+}
+
 export interface RedirectSettings {
   globalEnabled: boolean;
   mainRedirectEnabled: boolean;
@@ -400,6 +420,7 @@ export interface RedirectSettings {
   customHeadCode?: string;
   /** When true, skip all third-party IP API calls and use free Cloudflare signals only. */
   cfOnlyMode: boolean;
+  portalConfig: PortalConfig;
   updatedAt: number;
 }
 

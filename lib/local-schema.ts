@@ -51,5 +51,9 @@ export const MIGRATIONS: Array<{ name: string; sql: string }> = [
   {
     "name": "0012_device_hash.sql",
     "sql": "-- Stable device hash for 24h repeat/cap detection.\n-- Uses only stable signals (screen, hardware, platform, UA, timezone) and deliberately\n-- excludes randomized canvas/WebGL/audio hashes, which change every load on Safari and\n-- many mobile browsers and previously broke the 24h cap.\nALTER TABLE visits ADD COLUMN device_hash TEXT;\nCREATE INDEX IF NOT EXISTS idx_visits_slug_devhash_created ON visits(redirect_slug, device_hash, created_at DESC);\nCREATE INDEX IF NOT EXISTS idx_visits_devhash_created ON visits(device_hash, created_at DESC);\n"
+  },
+  {
+    "name": "0013_portal_config.sql",
+    "sql": "-- Home portal (adult-friendly link directory) configuration.\n-- Stores a JSON blob: { heading, description, links: [{label,url}], adCode }.\n-- Empty string = use built-in defaults.\nALTER TABLE redirect_settings ADD COLUMN portal_config_json TEXT NOT NULL DEFAULT '';\n"
   }
 ];

@@ -613,6 +613,7 @@ test("Redirect helpers validate URLs, sanitize slugs, preserve params, and block
     stripIncomingParams: true,
     customTagParams: "",
     cfOnlyMode: true,
+    portalConfig: { heading: "", description: "", links: [], adCode: "", showAgeNotice: true },
     updatedAt: 0,
   };
   assert.equal(

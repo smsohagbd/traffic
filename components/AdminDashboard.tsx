@@ -5,6 +5,7 @@ import type { PathAnalyticsRow, VisitRecord } from "@/lib/types";
 import { RedirectManager } from "./RedirectManager";
 import { BlogManager } from "./BlogManager";
 import { HeaderScriptsManager } from "./HeaderScriptsManager";
+import { PortalManager } from "./PortalManager";
 import { VisitDetailModal } from "./VisitDetailModal";
 
 interface PaginationMeta {
@@ -522,6 +523,9 @@ export function AdminDashboard({ initialAuthenticated }: { initialAuthenticated:
 
         {/* Blog Categories, Posts & Smartlink Buttons CMS */}
         <BlogManager origin={origin} refreshTick={refreshTick} />
+
+        {/* Home portal: adult-friendly link directory + Adsterra popunder code */}
+        <PortalManager />
 
         {/* Custom <head> Scripts & Ad Verification (PopAds / Adsterra / Monetag) */}
         <HeaderScriptsManager />
