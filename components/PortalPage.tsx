@@ -1,14 +1,15 @@
 import type { PortalConfig } from "@/lib/types";
 import { parseCustomHeadTags } from "@/lib/head-tags";
-import { TelemetryCollector } from "./TelemetryCollector";
 
 /**
- * Home portal — a clean adult-friendly link directory.
+ * Home portal — a clean, static adult-friendly link directory.
  *
- * No explicit adult media is embedded: it is just a heading, a short notice, and a list of
- * "smart link" buttons (configured in the admin panel). An optional body ad snippet
- * (Adsterra popunder etc.) is rendered from settings. External links carry the site as the
- * referrer (referrerPolicy="origin"), so the destination sees only the main site origin.
+ * Deliberately makes NO client-side API calls (no telemetry/collect fetch). It is just a
+ * heading, a short notice, and a list of "smart link" buttons (configured in the admin
+ * panel), plus an optional body ad snippet (Adsterra popunder etc.). All traffic checking
+ * and redirect logic stays on the /r/<slug> gate, not here. External links carry the site
+ * as the referrer (strict-origin-when-cross-origin), so the destination sees only the main
+ * site origin.
  */
 export function PortalPage({
   portal,
@@ -41,7 +42,6 @@ export function PortalPage({
           <script key={`custom-script-${idx}`} {...s.attrs} />
         )
       )}
-      <TelemetryCollector passiveOnly />
 
       <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-10 sm:py-16">
         <header className="space-y-3 text-center">

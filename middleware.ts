@@ -7,12 +7,11 @@ import { prewarmIpIntelligence } from "@/lib/ip-intel";
 import {
   getRedirectLinkBySlug,
   getRedirectSettings,
-  hasCampaignTrackingParams,
   sanitizeSlug,
 } from "@/lib/redirects-db";
 
 export const config = {
-  matcher: ["/", "/r/:slug", "/:postSlug/r/:shortSlug", "/lander/:slug"],
+  matcher: ["/r/:slug", "/:postSlug/r/:shortSlug", "/lander/:slug"],
 };
 
 const LANDER_CACHE_CONTROL = "public, max-age=120, s-maxage=600, stale-while-revalidate=86400";
@@ -185,18 +184,6 @@ export async function middleware(request: NextRequest) {
     }
 
     return fastGateResponse(slug, request);
-  }
-
-  // Root / gate check
-  if (pathname === "/") {
-    const settings = await getRedirectSettings(workerEnv.DB);
-    if (
-      settings.globalEnabled &&
-      settings.mainRedirectEnabled &&
-      (settings.rootGateMode === "always" || hasCampaignTrackingParams(url.searchParams))
-    ) {
-      return fastGateResponse(undefined, request);
-    }
   }
 
   return NextResponse.next();

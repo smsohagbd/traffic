@@ -115,7 +115,6 @@ export function RedirectManager({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(true);
-  const [showRootSettings, setShowRootSettings] = useState(false);
 
   const [draft, setDraft] = useState<LinkDraft>(() => emptyDraft("top-ai"));
   const [syncPostCta, setSyncPostCta] = useState(true);
@@ -338,20 +337,6 @@ export function RedirectManager({
           <button
             type="button"
             disabled={saving}
-            onClick={() =>
-              void saveSettings({ mainRedirectEnabled: !settings.mainRedirectEnabled })
-            }
-            className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
-              settings.mainRedirectEnabled
-                ? "border-sky-500/40 bg-sky-500/20 text-sky-300"
-                : "border-slate-700 bg-slate-800 text-slate-400"
-            }`}
-          >
-            Root (/) Redirect: {settings.mainRedirectEnabled ? "ON" : "OFF"}
-          </button>
-          <button
-            type="button"
-            disabled={saving}
             onClick={() => void saveSettings({ cfOnlyMode: !settings.cfOnlyMode })}
             title="CF-only: use free Cloudflare ASN/country + fingerprint only, no ip-api calls"
             className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
@@ -365,13 +350,6 @@ export function RedirectManager({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowRootSettings((v) => !v)}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1 text-xs text-slate-300 hover:text-white"
-          >
-            {showRootSettings ? "Hide Root (/) Defaults ▲" : "Root (/) Defaults ⚙"}
-          </button>
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
@@ -413,161 +391,6 @@ export function RedirectManager({
 
       {expanded && (
         <div className="space-y-5 border-t border-slate-800 pt-4">
-          {/* Optional Root (/) Settings Drawer */}
-          {showRootSettings && (
-            <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                  Root Homepage (/) Fallback &amp; Smart Mode Settings
-                </h3>
-                <span className="text-[11px] text-slate-500">
-                  Only applies to traffic hitting / directly (short links /r/* use their own rules below)
-                </span>
-              </div>
-              <div className="grid gap-3 lg:grid-cols-12">
-                <div className="lg:col-span-5">
-                  <label className="block text-[11px] font-medium text-slate-400">
-                    Root (/) Primary Destination (/top-ai or https://...)
-                  </label>
-                  <input
-                    type="text"
-                    value={settings.mainTargetUrl}
-                    onChange={(e) => setSettings((s) => ({ ...s, mainTargetUrl: e.target.value }))}
-                    placeholder="/top-ai"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div className="lg:col-span-4">
-                  <label className="block text-[11px] font-medium text-slate-400">
-                    Root (/) Trigger Mode
-                  </label>
-                  <select
-                    value={settings.rootGateMode}
-                    onChange={(e) =>
-                      setSettings((s) => ({
-                        ...s,
-                        rootGateMode: e.target.value === "always" ? "always" : "params_only",
-                      }))
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-sky-500"
-                  >
-                    <option value="params_only">Smart Mode (Blog on direct /, Gate on ?utm_source=...)</option>
-                    <option value="always">Always Gate on /</option>
-                  </select>
-                </div>
-                <div className="lg:col-span-3">
-                  <label className="block text-[11px] font-medium text-slate-400">
-                    Root Min Trust Score
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={settings.minTrustScore}
-                    onChange={(e) =>
-                      setSettings((s) => ({ ...s, minTrustScore: Number(e.target.value || 0) }))
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white outline-none focus:border-sky-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-3 lg:grid-cols-4">
-                <div>
-                  <label className="block text-[11px] text-rose-300">Root Bot Fallback URL</label>
-                  <input
-                    type="text"
-                    value={settings.botFallbackUrl}
-                    onChange={(e) => setSettings((s) => ({ ...s, botFallbackUrl: e.target.value }))}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-amber-300">Root 24h Repeat URL</label>
-                  <input
-                    type="text"
-                    value={settings.repeat24hUrl}
-                    onChange={(e) => setSettings((s) => ({ ...s, repeat24hUrl: e.target.value }))}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-amber-300">Root Max Hits / IP / 24h</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={settings.repeat24hLimit}
-                    onChange={(e) =>
-                      setSettings((s) => ({
-                        ...s,
-                        repeat24hLimit: Math.max(1, Number(e.target.value || 1)),
-                      }))
-                    }
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-emerald-300">Root Website Tag Params</label>
-                  <input
-                    type="text"
-                    value={settings.customTagParams}
-                    onChange={(e) => setSettings((s) => ({ ...s, customTagParams: e.target.value }))}
-                    placeholder="utm_source=apextech&ref={slug}"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap gap-4 text-xs text-slate-300">
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={settings.mainRedirectEnabled}
-                      onChange={(e) =>
-                        setSettings((s) => ({ ...s, mainRedirectEnabled: e.target.checked }))
-                      }
-                    />
-                    Enable Root (/) Redirect
-                  </label>
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={settings.repeat24hEnabled}
-                      onChange={(e) =>
-                        setSettings((s) => ({ ...s, repeat24hEnabled: e.target.checked }))
-                      }
-                    />
-                    Root 24h Repeat Rule
-                  </label>
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={settings.stripIncomingParams}
-                      onChange={(e) =>
-                        setSettings((s) => ({
-                          ...s,
-                          stripIncomingParams: e.target.checked,
-                          preserveQueryParams: !e.target.checked,
-                        }))
-                      }
-                    />
-                    Strip Ad Params
-                  </label>
-                </div>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void saveSettings(settings)}
-                  className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
-                >
-                  Save Root Settings
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* Per-Link Create / Edit Rules Form */}
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

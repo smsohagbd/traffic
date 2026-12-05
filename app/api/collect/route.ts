@@ -140,8 +140,8 @@ export async function POST(request: Request) {
                 : resolveGeoTargetUrl(link, ipIntel.countryCode ?? cfMeta.country),
         }
       : {
-          canEvaluate:
-            !passiveOnly && settings.globalEnabled && settings.mainRedirectEnabled && !rawSlug,
+          // Homepage (/) never redirects. Only explicit /r/<slug> links are evaluable.
+          canEvaluate: false,
           minTrustScore: settings.minTrustScore,
           requireRealHuman: settings.requireRealHuman,
           botFallbackUrl: settings.botFallbackUrl,
