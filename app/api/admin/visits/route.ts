@@ -1,6 +1,6 @@
 import { env } from "@/lib/env";
 import { isAdminAuthenticated } from "@/lib/auth";
-import { listVisitsAndStats } from "@/lib/visits-db";
+import { invalidateAdminStatsCache, listVisitsAndStats } from "@/lib/visits-db";
 
 function escapeCsv(val: unknown): string {
   const s = val === null || val === undefined ? "" : String(val);
@@ -142,11 +142,13 @@ export async function DELETE(request: Request) {
 
   if (clear === "all") {
     const res = await workerEnv.DB.prepare("DELETE FROM visits").run();
+    await invalidateAdminStatsCache(workerEnv.DB);
     return Response.json({ ok: true, cleared: true, deletedCount: res.meta?.changes ?? 0 });
   }
 
   if (ip) {
     const res = await workerEnv.DB.prepare("DELETE FROM visits WHERE ip_address = ?").bind(ip).run();
+    await invalidateAdminStatsCache(workerEnv.DB);
     return Response.json({
       ok: true,
       deletedIp: ip,
@@ -156,6 +158,7 @@ export async function DELETE(request: Request) {
 
   if (id) {
     const res = await workerEnv.DB.prepare("DELETE FROM visits WHERE id = ?").bind(id).run();
+    await invalidateAdminStatsCache(workerEnv.DB);
     return Response.json({
       ok: true,
       deletedId: id,

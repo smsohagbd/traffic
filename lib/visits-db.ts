@@ -933,26 +933,44 @@ let cachedAggregates: AggregateCacheValue | null = null;
 
 // Cross-isolate shared aggregate cache (D1-backed) so the 5 full-table scans are not
 // re-run by every isolate / every admin refresh. Tolerates a missing table (falls back to memory).
-async function readSharedAggregateCache(
-  db: D1Database,
-  now: number
-): Promise<AggregateCacheValue | null> {
+// Returns a discriminated result so callers can tell "cache miss/deleted" (recompute) apart
+// from "DB error" (safe to fall back to the in-memory cache).
+type SharedCacheRead =
+  | { status: "hit"; value: AggregateCacheValue }
+  | { status: "miss" }
+  | { status: "error" };
+
+async function readSharedAggregateCache(db: D1Database, now: number): Promise<SharedCacheRead> {
   try {
     const row = await db
       .prepare("SELECT payload_json, expires_at FROM admin_stats_cache WHERE id = 1")
       .first<{ payload_json: string; expires_at: number }>();
-    if (!row || row.expires_at <= now) return null;
+    if (!row || row.expires_at <= now) return { status: "miss" };
     const parsed = JSON.parse(row.payload_json) as Omit<AggregateCacheValue, "expiresAt">;
     return {
-      expiresAt: row.expires_at,
-      statsRes: parsed.statsRes ?? null,
-      websitesRes: parsed.websitesRes ?? [],
-      countriesRes: parsed.countriesRes ?? [],
-      pathRes: parsed.pathRes ?? [],
-      referrersRes: parsed.referrersRes ?? [],
+      status: "hit",
+      value: {
+        expiresAt: row.expires_at,
+        statsRes: parsed.statsRes ?? null,
+        websitesRes: parsed.websitesRes ?? [],
+        countriesRes: parsed.countriesRes ?? [],
+        pathRes: parsed.pathRes ?? [],
+        referrersRes: parsed.referrersRes ?? [],
+      },
     };
   } catch {
-    return null;
+    return { status: "error" };
+  }
+}
+
+// Call after any visit deletion so KPI/aggregate cards refresh immediately instead of
+// serving stale numbers until the 180s TTL expires (memory + D1 shared cache).
+export async function invalidateAdminStatsCache(db: D1Database): Promise<void> {
+  cachedAggregates = null;
+  try {
+    await db.prepare("DELETE FROM admin_stats_cache WHERE id = 1").run();
+  } catch {
+    // Table may not exist yet; memory cache is already cleared.
   }
 }
 
@@ -1182,8 +1200,24 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
   `;
 
   const now = Date.now();
-  const useAggCache = cachedAggregates !== null && cachedAggregates.expiresAt > now;
-  const skipCountQuery = whereSql === "" && useAggCache && cachedAggregates?.statsRes !== null;
+
+  // Resolve the aggregate cache BEFORE the count/list queries so we know whether the
+  // count can be skipped. Always consult the shared D1 row (a single tiny read) so a
+  // delete/update performed by another PM2 worker invalidates this worker's memory cache.
+  const shared = await readSharedAggregateCache(db, now);
+  let agg: AggregateCacheValue | null = null;
+  if (shared.status === "hit") {
+    agg = shared.value;
+    cachedAggregates = agg;
+  } else if (shared.status === "error") {
+    // DB hiccup: prefer a still-valid in-memory cache rather than recomputing.
+    if (cachedAggregates && cachedAggregates.expiresAt > now) agg = cachedAggregates;
+  } else {
+    // Cache miss / row was deleted by a Clear Logs action: drop stale memory too.
+    cachedAggregates = null;
+  }
+
+  const skipCountQuery = whereSql === "" && agg !== null && agg.statsRes !== null;
 
   const [countRes, listRes] = await Promise.all([
     skipCountQuery
@@ -1192,11 +1226,6 @@ export async function listVisitsAndStats(db: D1Database, filters: VisitQueryFilt
     db.prepare(listQuery).bind(...binds, limit, offset).all<VisitRecord>(),
   ]);
 
-  let agg = useAggCache ? cachedAggregates : null;
-  if (!agg) {
-    agg = await readSharedAggregateCache(db, now);
-    if (agg) cachedAggregates = agg;
-  }
   if (!agg) {
     const [statsRes, websitesRes, countriesRes, pathRes, referrersRes] = await Promise.all([
       db.prepare(statsQuery).first<Record<string, number | null>>(),
