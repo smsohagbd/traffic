@@ -20,8 +20,10 @@ export async function computeCompositeFingerprintHash(
   client: ClientFingerprintPayload | null
 ): Promise<string | null> {
   if (!client) return null;
+  const randomized = isFingerprintRandomized(client);
+  if (randomized) return null;
   const parts = [
-    client.graphics.canvasNoiseDetected ? "noisy-canvas" : client.graphics.canvasHash ?? "",
+    client.graphics.canvasHash ?? "",
     client.graphics.webglHash ?? "",
     client.graphics.webglUnmaskedVendor ?? "",
     client.graphics.webglUnmaskedRenderer ?? "",

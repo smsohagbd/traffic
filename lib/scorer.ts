@@ -373,13 +373,16 @@ export function evaluateTrafficTrust(params: {
     }
 
     if (client.automation.headlessIndicators.length > 0) {
+      const strong = client.automation.headlessIndicators.some((s) =>
+        /webdriver|selenium|playwright|__pw|puppeteer|phantom|nightmare|callphantom|headlesschrome|cdc_|domautomation/i.test(s)
+      );
       addFlag({
         code: "HEADLESS_ARTIFACTS",
         category: "browser",
-        severity: "high",
-        title: "Automation / Headless Artifacts Detected",
+        severity: strong ? "high" : "medium",
+        title: strong ? "Automation / Headless Artifacts Detected" : "Suspicious Browser Artifacts Detected",
         detail: `Detected signals: ${client.automation.headlessIndicators.join(", ")}`,
-        penalty: 65,
+        penalty: strong ? 65 : 25,
       });
     }
 
@@ -829,10 +832,15 @@ export function evaluateTrafficTrust(params: {
     client?.automation.notificationPermission === "denied" &&
     client?.automation.permissionsQueryState === "prompt";
 
+  const headlessIndicators = client?.automation.headlessIndicators ?? [];
+  const strongHeadlessIndicator = headlessIndicators.some((s) =>
+    /webdriver|selenium|playwright|__pw|puppeteer|phantom|nightmare|callphantom|headlesschrome|cdc_|domautomation/i.test(s)
+  );
   const hasDefinitiveBot =
     !jsExecuted ||
     client?.navigator.webdriver ||
-    (client?.automation.headlessIndicators.length ?? 0) > 0 ||
+    strongHeadlessIndicator ||
+    (headlessIndicators.length > 0 && (iframeMismatch || cdpAttached || (desktopChromium && zeroSpeechVoices))) ||
     BOT_UA_PATTERNS.some((p) => p.test(ua)) ||
     ipIntel.isCrawler ||
     cfMeta.verifiedBot ||

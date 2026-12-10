@@ -158,8 +158,8 @@ Promise.all([uadP,canvP,getWebgl(),fontsP,audioP,mathP,getMedia(),getPerm()]).th
   var rTz={};try{rTz=Intl.DateTimeFormat().resolvedOptions()}catch(e){}
   var voices=getVoices();var iframeMismatch=getIframeMismatch();
   var notifP=(typeof Notification!=="undefined"&&Notification.permission)?Notification.permission:null;
-  var hl=[];["__nightmare","_phantom","callPhantom","__playwright__binding__","__pwInitScripts"].forEach(function(k){try{if(window[k]!==undefined&&window[k]!==null)hl.push(k)}catch(e){}});
-  ["domAutomation","domAutomationController"].forEach(function(k){try{var v=window[k];if(v&&typeof v==="object")hl.push(k)}catch(e){}});
+  var hl=[];["__nightmare","_phantom","callPhantom","__playwright__binding__","__pwInitScripts","__selenium_unwrapped","__webdriver_evaluate","__driver_evaluate","__fxdriver_evaluate","__fxdriver_unwrapped","_Selenium_IDE_Recorder"].forEach(function(k){try{if(window[k]!==undefined&&window[k]!==null)hl.push(k)}catch(e){}});
+  try{var docKeys=Object.keys(document||{});for(var di=0;di<docKeys.length;di++){var dk=docKeys[di];if(/^\$cdc_|^\$chrome_asyncScriptInfo$/.test(dk)) {hl.push("doc_"+dk);break;}}}catch(e){}
   try{Object.keys(window).forEach(function(k){if(hl.indexOf("cdc_marker")===-1&&/^cdc_[a-zA-Z0-9]{10,}_[A-Za-z]+$/.test(k)&&window[k]&&typeof window[k]==="object")hl.push("cdc_marker")})}catch(e){}
   var ua=nav.userAgent||"";var isWv=/; wv\\)|WebView|FBAN|FBAV|Instagram|Line\\/|TikTok|BytedanceWebview/i.test(ua);
   var wvh=isWv?["webview_ua"]:[];
