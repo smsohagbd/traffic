@@ -566,7 +566,11 @@ export async function saveVisitRecord(
       assessment.parsedUa.osVersion,
       assessment.parsedUa.deviceType,
       client?.automation.isWebView || cfMeta.headers.xRequestedWith ? 1 : 0,
-      (client?.automation.headlessIndicators.length ?? 0) > 0 || assessment.parsedUa.deviceType === "bot" ? 1 : 0,
+      (() => {
+        const hl = client?.automation.headlessIndicators ?? [];
+        const strong = hl.some((s) => /webdriver|selenium|playwright|__pw|puppeteer|phantom|nightmare|callphantom|headlesschrome|cdc_|domautomation/i.test(String(s)));
+        return strong || client?.navigator.webdriver || assessment.parsedUa.deviceType === "bot" ? 1 : 0;
+      })(),
       client?.navigator.webdriver ? 1 : 0,
       JSON.stringify(assessment.flags),
       client ? `${client.screen.width}x${client.screen.height}` : null,

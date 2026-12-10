@@ -376,14 +376,17 @@ export function evaluateTrafficTrust(params: {
       const strong = client.automation.headlessIndicators.some((s) =>
         /webdriver|selenium|playwright|__pw|puppeteer|phantom|nightmare|callphantom|headlesschrome|cdc_|domautomation/i.test(s)
       );
-      addFlag({
-        code: "HEADLESS_ARTIFACTS",
-        category: "browser",
-        severity: strong ? "high" : "medium",
-        title: strong ? "Automation / Headless Artifacts Detected" : "Suspicious Browser Artifacts Detected",
-        detail: `Detected signals: ${client.automation.headlessIndicators.join(", ")}`,
-        penalty: strong ? 65 : 25,
-      });
+      const iosLike = parsedUa.osName === "iOS" || parsedUa.osName === "Android";
+      if (strong || !iosLike) {
+        addFlag({
+          code: "HEADLESS_ARTIFACTS",
+          category: "browser",
+          severity: strong ? "high" : "medium",
+          title: strong ? "Automation / Headless Artifacts Detected" : "Suspicious Browser Artifacts Detected",
+          detail: `Detected signals: ${client.automation.headlessIndicators.join(", ")}`,
+          penalty: strong ? 65 : 25,
+        });
+      }
     }
 
     if (client.automation.tamperedFunctions.length > 0) {
