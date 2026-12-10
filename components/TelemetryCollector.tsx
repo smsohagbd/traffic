@@ -355,12 +355,12 @@ function detectAutomationAndTampering() {
   }
 
   for (const key of Object.keys(win)) {
-    if (/^cdc_[a-zA-Z0-9]+/.test(key) || /^__\$webdriver/.test(key)) {
+    if ((/^cdc_[a-zA-Z0-9]{10,}_[A-Za-z]+$/.test(key) || /^__\$webdriver/.test(key)) && win[key] !== undefined && win[key] !== null) {
       headlessIndicators.push(`window.${key}`);
     }
   }
   for (const key of Object.keys(doc)) {
-    if (/^\$cdc_/.test(key) || /^__webdriver/.test(key)) {
+    if ((/^\$cdc_/.test(key) || /^__webdriver/.test(key)) && doc[key] !== undefined && doc[key] !== null) {
       headlessIndicators.push(`document.${key}`);
     }
   }

@@ -143,6 +143,11 @@ export async function DELETE(request: Request) {
   if (clear === "all") {
     const res = await workerEnv.DB.prepare("DELETE FROM visits").run();
     await invalidateAdminStatsCache(workerEnv.DB);
+    try {
+      await workerEnv.DB.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+    } catch {
+      // ignore maintenance errors
+    }
     return Response.json({ ok: true, cleared: true, deletedCount: res.meta?.changes ?? 0 });
   }
 

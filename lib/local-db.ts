@@ -240,6 +240,16 @@ class LocalD1Database {
   async exec(sql: string): Promise<{ count: number; duration: number }> {
     getWriteCoordinator(this.database).flush();
     const startedAt = Date.now();
+    const trimmed = sql.trim().toUpperCase();
+    const mustRunOutsideTx =
+      trimmed.startsWith("VACUUM") ||
+      trimmed.startsWith("PRAGMA WAL_CHECKPOINT") ||
+      trimmed.includes("; VACUUM") ||
+      trimmed === "VACUUM;";
+    if (mustRunOutsideTx) {
+      retrySync(() => this.database.exec(sql));
+      return { count: 0, duration: Date.now() - startedAt };
+    }
     retrySync(() => this.database.exec("BEGIN IMMEDIATE"));
     try {
       this.database.exec(sql);

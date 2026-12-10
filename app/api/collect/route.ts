@@ -298,34 +298,28 @@ export async function POST(request: Request) {
       const sentPrimary = routeDecision === "shortlink_human" && Boolean(redirectUrl);
       const hitPromise = recordRedirectLinkHit(workerEnv.DB, link.slug, sentPrimary);
       if (waitUntil) waitUntil(hitPromise);
-      else await hitPromise;
+      else void hitPromise.catch(() => {});
     }
 
     // CF-only mode: skip all third-party IP API calls (ip-api / ipapi.is) to protect the
     // 45 req/min limit under high-volume traffic. Detection uses free Cloudflare signals only.
-    if (!cacheHit && !cfOnlyMode && waitUntil) {
-      waitUntil(
-        (async () => {
-          try {
-            const remoteIntel = await enrichIpAndCacheInBackground(cfMeta, workerEnv.DB, {
-              ipapiIsKey: workerEnv.IPAPI_IS_KEY,
-              radarToken: workerEnv.CLOUDFLARE_RADAR_API_TOKEN,
-              // Reuse the inline ipapi.is result so the paid API isn't called twice,
-              // while still merging ip-api.com + persisting the shared D1 cache.
-              preResolvedIpApiIs: remoteResolvedInline ? ipIntel : null,
-            });
-            // When the inline ipapi.is result was already resolved, saveVisitRecord persisted that
-            // rich intel on the row. Re-writing the full ~6KB raw JSON row would only duplicate it
-            // (a full row + index rewrite per visit). The background task still persists the shared
-            // IP cache above, so the next visit stays fast — we just skip the redundant visit UPDATE.
-            if (remoteIntel && !remoteResolvedInline) {
-              await updateVisitWithRemoteIpIntel(workerEnv.DB, visitId, remoteIntel);
-            }
-          } catch {
-            // Keep fast local classification
+    if (!cacheHit && !cfOnlyMode) {
+      const bg = (async () => {
+        try {
+          const remoteIntel = await enrichIpAndCacheInBackground(cfMeta, workerEnv.DB, {
+            ipapiIsKey: workerEnv.IPAPI_IS_KEY,
+            radarToken: workerEnv.CLOUDFLARE_RADAR_API_TOKEN,
+            preResolvedIpApiIs: remoteResolvedInline ? ipIntel : null,
+          });
+          if (remoteIntel && !remoteResolvedInline) {
+            await updateVisitWithRemoteIpIntel(workerEnv.DB, visitId, remoteIntel);
           }
-        })()
-      );
+        } catch {
+          // Keep fast local classification
+        }
+      })();
+      if (waitUntil) waitUntil(bg);
+      else void bg;
     }
 
     return Response.json(

@@ -648,28 +648,30 @@ export function evaluateTrafficTrust(params: {
 
     // OS vs Installed System Fonts mismatch (catches AdsPower / Dolphin cross-OS profiles)
     const detectedFonts = client.fonts.detected ?? [];
+    const windowsFonts = detectedFonts.filter((f) => f === "Bahnschrift" || f === "Segoe UI Emoji" || f === "Segoe UI" || f === "Calibri" || f === "Cambria" || f === "Consolas" || f === "Tahoma");
+    const appleFonts = detectedFonts.filter((f) => f === "San Francisco" || f === "SF Pro Text" || f === "Apple Color Emoji" || f === "Helvetica Neue");
     if (
       (parsedUa.osName === "macOS" || parsedUa.osName === "iOS" || parsedUa.osName === "Android") &&
-      (detectedFonts.includes("Bahnschrift") || detectedFonts.includes("Segoe UI Emoji"))
+      windowsFonts.length >= 2
     ) {
       addFlag({
         code: "OS_FONTS_MISMATCH",
         category: "fingerprint",
         severity: "high",
         title: "Windows System Fonts on Non-Windows Profile",
-        detail: `Profile claims ${parsedUa.osName} while host exposes Windows-exclusive fonts (${detectedFonts.filter((f) => f === "Bahnschrift" || f === "Segoe UI Emoji" || f === "Segoe UI").join(", ")}).`,
+        detail: `Profile claims ${parsedUa.osName} while host exposes Windows-exclusive fonts (${windowsFonts.join(", ")}).`,
         penalty: 55,
       });
     } else if (
       (parsedUa.osName === "Windows" || parsedUa.osName === "Android") &&
-      (detectedFonts.includes("San Francisco") || detectedFonts.includes("SF Pro Text") || detectedFonts.includes("Apple Color Emoji"))
+      appleFonts.length >= 2
     ) {
       addFlag({
         code: "OS_FONTS_MISMATCH",
         category: "fingerprint",
         severity: "high",
         title: "Apple System Fonts on Non-Apple Profile",
-        detail: `Profile claims ${parsedUa.osName} while host exposes Apple-exclusive system fonts.`,
+        detail: `Profile claims ${parsedUa.osName} while host exposes Apple-exclusive system fonts (${appleFonts.join(", ")}).`,
         penalty: 55,
       });
     }
@@ -767,17 +769,17 @@ export function evaluateTrafficTrust(params: {
     }
 
     // Repeat identical hardware fingerprint across many sessions/IPs
-    // iOS devices share identical Apple GPU/Canvas/Fonts per model+OS version, so use a much higher threshold on iOS.
-    const repeatWarnThreshold = parsedUa.osName === "iOS" ? 40 : 5;
-    const repeatHighThreshold = parsedUa.osName === "iOS" ? 100 : 15;
+    // iOS/Android same-model devices can share render fingerprints; keep this as a soft signal.
+    const repeatWarnThreshold = parsedUa.osName === "iOS" ? 80 : parsedUa.osName === "Android" ? 40 : 8;
+    const repeatHighThreshold = parsedUa.osName === "iOS" ? 200 : parsedUa.osName === "Android" ? 100 : 30;
     if (repeatFingerprintCount >= repeatWarnThreshold) {
       addFlag({
         code: "HIGH_REPEAT_FINGERPRINT",
         category: "fingerprint",
-        severity: repeatFingerprintCount >= repeatHighThreshold ? "high" : "medium",
+        severity: repeatFingerprintCount >= repeatHighThreshold ? "medium" : "low",
         title: `Repeated Device Fingerprint (${repeatFingerprintCount}x)`,
         detail: `This exact hardware/canvas/WebGL/audio fingerprint has already visited ${repeatFingerprintCount} times.`,
-        penalty: repeatFingerprintCount >= repeatHighThreshold ? 35 : 15,
+        penalty: repeatFingerprintCount >= repeatHighThreshold ? 15 : 5,
       });
     }
 
@@ -815,6 +817,18 @@ export function evaluateTrafficTrust(params: {
   const iframeMismatch = client?.automation.iframeContentWindowMismatch === true;
   const cdpAttached = client?.automation.cdpAttached === true;
 
+  const desktopChromium =
+    parsedUa.deviceType === "desktop" &&
+    (parsedUa.browserName === "Chrome" || parsedUa.browserName === "Edge" || parsedUa.browserName === "Headless Chrome");
+  const noMediaDevices =
+    client?.capabilities.mediaDevices != null &&
+    (client.capabilities.mediaDevices.audioinput ?? 0) === 0 &&
+    (client.capabilities.mediaDevices.videoinput ?? 0) === 0 &&
+    (client.capabilities.mediaDevices.audiooutput ?? 0) === 0;
+  const notificationMismatch =
+    client?.automation.notificationPermission === "denied" &&
+    client?.automation.permissionsQueryState === "prompt";
+
   const hasDefinitiveBot =
     !jsExecuted ||
     client?.navigator.webdriver ||
@@ -822,9 +836,10 @@ export function evaluateTrafficTrust(params: {
     BOT_UA_PATTERNS.some((p) => p.test(ua)) ||
     ipIntel.isCrawler ||
     cfMeta.verifiedBot ||
-    zeroSpeechVoices ||
+    (desktopChromium && zeroSpeechVoices && noMediaDevices) ||
     iframeMismatch ||
-    cdpAttached;
+    cdpAttached ||
+    (desktopChromium && notificationMismatch);
 
   const highDeviceOrFpFlags = flags.filter(
     (f) =>
