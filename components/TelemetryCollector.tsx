@@ -413,7 +413,11 @@ function detectAutomationAndTampering() {
     iframe.style.display = "none";
     document.body?.appendChild(iframe);
     const iw = iframe.contentWindow;
-    if (iw && iw.navigator && iw.navigator.webdriver !== navigator.webdriver) {
+    // Compare webdriver only when BOTH frames report a real boolean (some Safari/iOS builds
+    // expose undefined in one frame) — otherwise a browser quirk would read as tampering.
+    const pw = typeof navigator.webdriver === "boolean" ? navigator.webdriver : null;
+    const iwWd = iw?.navigator && typeof iw.navigator.webdriver === "boolean" ? iw.navigator.webdriver : null;
+    if (pw !== null && iwWd !== null && pw !== iwWd) {
       iframeContentWindowMismatch = true;
       tamperedFunctions.push("iframe.navigator.webdriver_mismatch");
     }

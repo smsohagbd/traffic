@@ -138,7 +138,8 @@ function getPerm(){
 function getIframeMismatch(){
   try{
     var f=document.createElement("iframe");f.style.display="none";document.body.appendChild(f);
-    var iw=f.contentWindow;var bad=Boolean(iw&&iw.navigator&&iw.navigator.webdriver!==navigator.webdriver);f.remove();return bad;
+    var iw=f.contentWindow;var pw=navigator.webdriver;var iw2=iw&&iw.navigator?iw.navigator.webdriver:undefined;
+    var bad=Boolean(typeof pw==="boolean"&&typeof iw2==="boolean"&&pw!==iw2);f.remove();return bad;
   }catch(e){return false}
 }
 function sendStatus(st){

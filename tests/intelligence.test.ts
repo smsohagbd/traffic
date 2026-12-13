@@ -294,6 +294,69 @@ test("Scorer gives real iPhone on mobile network a high REAL_HUMAN score", () =>
   assert.ok(res.trustScore >= 90, `Expected >=90, got ${res.trustScore}`);
 });
 
+test("Iframe webdriver mismatch alone must NOT hard-cap a clean mobile visitor to bot verdict", () => {
+  // Regression: real iOS/Android users on residential IPs with exact timezone were capped to
+  // LIKELY_FAKE_BOT (24) purely by a bare iframe/parent webdriver mismatch with zero other
+  // evidence. Mismatch is now a visible medium flag that corroborates weak indicators only.
+  const cfMeta = makeCfMeta();
+  const ipIntel = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+  const client = makeClient({
+    automation: {
+      ...makeClient().automation,
+      iframeContentWindowMismatch: true,
+    },
+  });
+
+  const tzAnalysis = analyzeTimezoneConsistency(client.timezone.iana, client.timezone.offsetMinutes, cfMeta.timezone);
+  const langMatch = checkLanguageCountryMatch(client.navigator.languages, cfMeta.country);
+
+  const res = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis,
+    languageCountryMatch: langMatch,
+    client,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+
+  assert.notEqual(res.verdict, "LIKELY_FAKE_BOT");
+  assert.equal(res.verdict, "REAL_HUMAN");
+  assert.ok(res.trustScore >= 85, `Expected >=85, got ${res.trustScore}`);
+  const mismatchFlag = res.flags.find((f) => f.code === "IFRAME_WEBDRIVER_MISMATCH");
+  assert.ok(mismatchFlag, "Expected a visible IFRAME_WEBDRIVER_MISMATCH flag on the dashboard");
+});
+
+test("Iframe mismatch still corroborates weak headless indicators into a definitive bot verdict", () => {
+  // Weak (non-strong) headless artifacts + iframe mismatch together = incomplete automation
+  // spoofing; that corroborated combination must remain a definitive bot verdict.
+  const cfMeta = makeCfMeta();
+  const ipIntel = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+  const client = makeClient({
+    automation: {
+      ...makeClient().automation,
+      headlessIndicators: ["someWeakMarker"],
+      iframeContentWindowMismatch: true,
+    },
+  });
+
+  const tzAnalysis = analyzeTimezoneConsistency(client.timezone.iana, client.timezone.offsetMinutes, cfMeta.timezone);
+  const langMatch = checkLanguageCountryMatch(client.navigator.languages, cfMeta.country);
+
+  const res = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis,
+    languageCountryMatch: langMatch,
+    client,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+
+  assert.equal(res.verdict, "LIKELY_FAKE_BOT");
+  assert.ok(res.trustScore <= 24, `Expected hard cap 24, got ${res.trustScore}`);
+});
+
 test("Scorer blocks automation on a REAL residential ISP IP (known ISP is not a free pass)", () => {
   // Grameenphone cellular ASN -> classified residential/mobile (known ISP, no ip-api needed),
   // but the browser is clearly automated -> must NOT be treated as REAL_HUMAN.

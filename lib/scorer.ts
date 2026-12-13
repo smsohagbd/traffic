@@ -544,6 +544,21 @@ export function evaluateTrafficTrust(params: {
       });
     }
 
+    // Visible telemetry for iframe/parent webdriver mismatch. Standalone it is NOT definitive
+    // bot proof (real iOS Safari can report webdriver differently between same-origin frames),
+    // so it no longer hard-caps the score by itself — it only adds a medium penalty and shows
+    // up on the dashboard. It still corroborates weak headless indicators in hasDefinitiveBot.
+    if (client.automation.iframeContentWindowMismatch) {
+      addFlag({
+        code: "IFRAME_WEBDRIVER_MISMATCH",
+        category: "browser",
+        severity: "medium",
+        title: "Iframe / Parent webdriver Mismatch",
+        detail: "navigator.webdriver differs between the page and a same-origin iframe (incomplete automation spoof or browser quirk).",
+        penalty: 20,
+      });
+    }
+
     // Mobile UA touch & pointer sanity check
     if (parsedUa.deviceType === "mobile") {
       if (client.navigator.maxTouchPoints === 0 && !client.screen.pointerCoarse) {
@@ -848,8 +863,6 @@ export function evaluateTrafficTrust(params: {
     ipIntel.isCrawler ||
     cfMeta.verifiedBot ||
     (desktopChromium && zeroSpeechVoices && noMediaDevices) ||
-    iframeMismatch ||
-    cdpAttached ||
     (desktopChromium && notificationMismatch);
 
   const highDeviceOrFpFlags = flags.filter(
