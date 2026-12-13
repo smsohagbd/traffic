@@ -701,6 +701,24 @@ export function evaluateTrafficTrust(params: {
       });
     }
 
+    // Corroborated desktop-window-on-mobile-UA rule. A real phone NEVER reports
+    // devicePixelRatio ~1 (phones report 1.75-4; verified across the full visit log —
+    // desktop-window emulators all report dpr=1). Windows-font presence corroborates it:
+    // fonts alone stay soft per policy, but screen evidence + font set together is a
+    // spoof fingerprint. Real mobile users in the log: 0 hits on this combo.
+    const claimedMobileOs =
+      parsedUa.osName === "Android" || parsedUa.osName === "iOS";
+    if (claimedMobileOs && client.screen.devicePixelRatio <= 1.25 && windowsFonts.length >= 2) {
+      addFlag({
+        code: "MOBILE_DPR_DESKTOP_WINDOW",
+        category: "device",
+        severity: "high",
+        title: "Desktop Window Emulating Mobile (dpr 1)",
+        detail: `Mobile UA but devicePixelRatio=${client.screen.devicePixelRatio} (real phones report 1.75-4) while host exposes the desktop font set (${windowsFonts.join(", ")}) — desktop window pretending to be a phone.`,
+        penalty: 45,
+      });
+    }
+
     // Canvas double-render or solid-fill noise injection (anti-detect browser fingerprint randomization)
     // Exempt Brave Farbling and iOS WebKit built-in Advanced Fingerprinting Protection (which also perturbs getImageData).
     // Anti-detect desktops spoofing iOS are still caught by GPU/Font mismatch + webdriver checks.

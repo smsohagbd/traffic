@@ -649,6 +649,74 @@ test("Anti-detect profile hiding webdriver is still caught via seeded canvas noi
   assert.ok(res.flags.some((f) => f.code === "CANVAS_NOISE_INJECTION"));
 });
 
+test("Desktop window emulating mobile (dpr 1 + desktop fonts) is flagged without touching real phones", () => {
+  const cfMeta = makeCfMeta();
+  const ipIntel = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+
+  // Spoofed Android from a desktop window: dpr=1 + full desktop Windows font set.
+  const emulator = makeClient({
+    navigator: {
+      ...makeClient().navigator,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
+      platform: "Linux armv81",
+    },
+    screen: { ...makeClient().screen, devicePixelRatio: 1 },
+    fonts: {
+      detected: ["Arial", "Helvetica", "Times New Roman", "Calibri", "Cambria", "Consolas", "Segoe UI", "Segoe UI Emoji", "Bahnschrift", "Tahoma"],
+      count: 10,
+      hash: "desktopfonts",
+    },
+  });
+  const tz1 = analyzeTimezoneConsistency(emulator.timezone.iana, emulator.timezone.offsetMinutes, cfMeta.timezone);
+  const res1 = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis: tz1,
+    languageCountryMatch: true,
+    client: emulator,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+  assert.ok(
+    res1.flags.some((f) => f.code === "MOBILE_DPR_DESKTOP_WINDOW"),
+    "Expected MOBILE_DPR_DESKTOP_WINDOW flag on dpr=1 + desktop font set mobile UA"
+  );
+  assert.ok(res1.trustScore <= 59, `Expected single-high-flag cap 59, got ${res1.trustScore}`);
+
+  // Real Android phone with realistic dpr must stay clean (no dpr flag, high score).
+  const realPhone = makeClient({
+    navigator: {
+      ...makeClient().navigator,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 16; Pixel 9a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
+      platform: "Linux armv81",
+    },
+    screen: { ...makeClient().screen, devicePixelRatio: 2.625 },
+    graphics: {
+      ...makeClient().graphics,
+      webglVendor: "Qualcomm",
+      webglRenderer: "ANGLE (Qualcomm, Adreno (TM), OpenGL ES 3.2)",
+      webglUnmaskedVendor: "Qualcomm",
+      webglUnmaskedRenderer: "Adreno (TM) 740",
+    },
+    fonts: { detected: ["Tahoma"], count: 1, hash: "onefont" },
+  });
+  const tz2 = analyzeTimezoneConsistency(realPhone.timezone.iana, realPhone.timezone.offsetMinutes, cfMeta.timezone);
+  const res2 = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis: tz2,
+    languageCountryMatch: true,
+    client: realPhone,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+  assert.equal(res2.flags.some((f) => f.code === "MOBILE_DPR_DESKTOP_WINDOW"), false);
+  assert.equal(res2.verdict, "REAL_HUMAN");
+  assert.ok(res2.trustScore >= 90, `Expected >=90, got ${res2.trustScore}`);
+});
+
 test("Redirect helpers validate URLs, sanitize slugs, preserve params, and block non-human traffic", () => {
   assert.equal(isSafeHttpUrl("https://example.com/offer?a=1"), true);
   assert.equal(isSafeHttpUrl("javascript:alert(1)"), false);
