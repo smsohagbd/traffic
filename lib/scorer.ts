@@ -671,6 +671,10 @@ export function evaluateTrafficTrust(params: {
     const detectedFonts = client.fonts.detected ?? [];
     const windowsFonts = detectedFonts.filter((f) => f === "Bahnschrift" || f === "Segoe UI Emoji" || f === "Segoe UI" || f === "Calibri" || f === "Cambria" || f === "Consolas" || f === "Tahoma");
     const appleFonts = detectedFonts.filter((f) => f === "San Francisco" || f === "SF Pro Text" || f === "Apple Color Emoji" || f === "Helvetica Neue");
+    // Font mismatch is SOFT telemetry only (user decision): the width-probe can report
+    // fallback-font false positives on real Android/iOS, so it must never drive a bot
+    // verdict or a score hard cap. Emulator spoofing is still caught by GPU, platform,
+    // client-hints and touch checks; fonts only corroborate.
     if (
       (parsedUa.osName === "macOS" || parsedUa.osName === "iOS" || parsedUa.osName === "Android") &&
       windowsFonts.length >= 2
@@ -678,10 +682,10 @@ export function evaluateTrafficTrust(params: {
       addFlag({
         code: "OS_FONTS_MISMATCH",
         category: "fingerprint",
-        severity: "high",
+        severity: "info",
         title: "Windows System Fonts on Non-Windows Profile",
         detail: `Profile claims ${parsedUa.osName} while host exposes Windows-exclusive fonts (${windowsFonts.join(", ")}).`,
-        penalty: 55,
+        penalty: 10,
       });
     } else if (
       (parsedUa.osName === "Windows" || parsedUa.osName === "Android") &&
@@ -690,10 +694,10 @@ export function evaluateTrafficTrust(params: {
       addFlag({
         code: "OS_FONTS_MISMATCH",
         category: "fingerprint",
-        severity: "high",
+        severity: "info",
         title: "Apple System Fonts on Non-Apple Profile",
         detail: `Profile claims ${parsedUa.osName} while host exposes Apple-exclusive system fonts (${appleFonts.join(", ")}).`,
-        penalty: 55,
+        penalty: 10,
       });
     }
 
