@@ -11,6 +11,7 @@ export const RESERVED_POST_SLUGS = new Set([
   "privacy-policy",
   "contact",
   "robots.txt",
+  "bot.txt",
   "sitemap.xml",
   "favicon.ico",
   "_next",
