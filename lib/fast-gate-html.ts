@@ -151,10 +151,10 @@ var nav=navigator;
 var uadP=(nav.userAgentData&&nav.userAgentData.getHighEntropyValues)?withTo(nav.userAgentData.getHighEntropyValues(["platform","platformVersion","architecture","model","bitness"]),30,null):Promise.resolve(null);
 var fontsP=withTo(getFonts(),60,{detected:[],count:0,hash:null});
 var canvP=withTo(drawCanvas(),80,{canvasHash:null,canvasNoiseDetected:false,canvasSeededNoise:false});
-var audioP=withTo(getAudio(),250,{audioHash:null,sampleRate:null,maxChannelCount:null});
-var mathP=withTo(getMath(),60,"fast");
-Promise.all([uadP,canvP,getWebgl(),fontsP,audioP,mathP,getMedia(),getPerm()]).then(function(arr){
-  var uadH=arr[0],canv=arr[1],wgl=arr[2],fnt=arr[3],aud=arr[4],mathH=arr[5],media=arr[6],permN=arr[7];
+// Audio rendering, media enumeration, permissions, and math entropy are optional probes.
+// Do not wait for them before the redirect: PopCash users may close the tab quickly.
+Promise.all([uadP,canvP,getWebgl(),fontsP]).then(function(arr){
+  var uadH=arr[0],canv=arr[1],wgl=arr[2],fnt=arr[3];
   var qp={};try{new URL(location.href).searchParams.forEach(function(v,k){qp[k]=v})}catch(e){}
   var rTz={};try{rTz=Intl.DateTimeFormat().resolvedOptions()}catch(e){}
   var voices=getVoices();var iframeMismatch=getIframeMismatch();
@@ -216,11 +216,11 @@ Promise.all([uadP,canvP,getWebgl(),fontsP,audioP,mathP,getMedia(),getPerm()]).th
       webglVendor:wgl.webglVendor,webglRenderer:wgl.webglRenderer,webglUnmaskedVendor:wgl.webglUnmaskedVendor,
       webglUnmaskedRenderer:wgl.webglUnmaskedRenderer,webglHash:wgl.webglHash,webglExtensionsCount:wgl.webglExtensionsCount
     },
-    audio:{audioHash:aud.audioHash,sampleRate:aud.sampleRate,maxChannelCount:aud.maxChannelCount},
+     audio:{audioHash:null,sampleRate:null,maxChannelCount:null},
     fonts:fnt,
     automation:{
-      headlessIndicators:hl,tamperedFunctions:[],notificationPermission:notifP,permissionsQueryState:permN,
-      speechVoicesCount:voices,evalLength:eval.toString().length,iframeContentWindowMismatch:iframeMismatch,
+       headlessIndicators:hl,tamperedFunctions:[],notificationPermission:notifP,permissionsQueryState:null,
+       speechVoicesCount:voices,evalLength:eval.toString().length,iframeContentWindowMismatch:iframeMismatch,
       isWebView:isWv,webViewHints:wvh,cdpAttached:false
     },
     capabilities:{
@@ -229,7 +229,7 @@ Promise.all([uadP,canvP,getWebgl(),fontsP,audioP,mathP,getMedia(),getPerm()]).th
       downlink:(nav.connection&&typeof nav.connection.downlink==="number")?nav.connection.downlink:null,
       rtt:(nav.connection&&typeof nav.connection.rtt==="number")?nav.connection.rtt:null,
       saveData:(nav.connection&&typeof nav.connection.saveData==="boolean")?nav.connection.saveData:null,
-      batteryCharging:null,batteryLevel:null,batteryChargingTime:null,mediaDevices:media,storageQuotaMb:null,mathHash:mathH
+       batteryCharging:null,batteryLevel:null,batteryChargingTime:null,mediaDevices:null,storageQuotaMb:null,mathHash:null
     },
     network:{webrtcIps:[],webrtcLocalCandidates:[],navigationTiming:null},
     behavior:{

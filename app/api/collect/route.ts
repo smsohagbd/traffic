@@ -3,9 +3,7 @@ import { getRequestExecutionContext } from "vinext/shims/request-context";
 import { extractCloudflareRequestMeta } from "@/lib/cf-request";
 import {
   enrichIpAndCacheInBackground,
-  fetchFastKeyedIpIntel,
   resolveFastIpIntelligence,
-  resolveHybridIpIntelligence,
 } from "@/lib/ip-intel";
 import { analyzeTimezoneConsistency, checkLanguageCountryMatch } from "@/lib/timezone-scoring";
 import { evaluateTrafficTrust } from "@/lib/scorer";
@@ -72,20 +70,17 @@ export async function POST(request: Request) {
       computeStableDeviceHash(client),
     ]);
 
-    // Wave 1 (parallel): fast local IP intel, settings, link, repeat count AND the geo
-    // resolve. The geo resolve is bounded and usually a cache hit thanks to the gate
-    // prewarm, so on a VPS (no request.cf) IP country/timezone is available in time for
-    // the browser-vs-IP geo check. Everything below runs on the resolved intel.
-    const [fastIp, settings, link, repeatCount, geoIp] = await Promise.all([
+    // Critical redirect wave: use local/cacheable intelligence only. Remote hybrid geo can
+    // take hundreds of milliseconds on a VPS; remote enrichment runs asynchronously below.
+    const [fastIp, settings, link, repeatCount] = await Promise.all([
       resolveFastIpIntelligence(cfMeta, workerEnv.DB),
       getRedirectSettings(workerEnv.DB),
       rawSlug ? getRedirectLinkBySlug(workerEnv.DB, rawSlug) : Promise.resolve(null),
       countRepeatFingerprint(workerEnv.DB, fingerprintHash),
-      resolveHybridIpIntelligence(cfMeta, workerEnv.DB, { timeoutMs: 350 }).catch(() => null),
     ]);
 
-    let ipIntel = geoIp?.intel ?? fastIp.intel;
-    let cacheHit = geoIp ? geoIp.cacheHit : fastIp.cacheHit;
+    let ipIntel = fastIp.intel;
+    let cacheHit = fastIp.cacheHit;
 
     const evaluateCurrent = (intel: typeof ipIntel) => {
       const tzAnalysis = analyzeTimezoneConsistency(
@@ -175,36 +170,8 @@ export async function POST(request: Request) {
             isRepeat24h: false,
           };
 
-    // Fast 180ms bounded inline check with keyed ipapi.is only; full dual ipapi.is + ip-api.com enrichment
-    // always runs asynchronously in ctx.waitUntil so human redirects are never stalled by slower secondary APIs.
-    let remoteResolvedInline = false;
+    // Never wait for paid/remote IP intelligence on the critical redirect path.
     const cfOnlyMode = settings.cfOnlyMode;
-    if (
-      activeRules.canEvaluate &&
-      !cacheHit &&
-      !cfOnlyMode &&
-      workerEnv.IPAPI_IS_KEY &&
-      isVisitorAllowedWithRules(assessment, activeRules) &&
-      !(activeRules.repeat24hEnabled && repeat24h.isRepeat24h)
-    ) {
-      const fastPromise = fetchFastKeyedIpIntel(cfMeta, workerEnv.IPAPI_IS_KEY);
-      const fastRemote = await Promise.race([
-        fastPromise,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 180)),
-      ]);
-
-      if (fastRemote) {
-        ipIntel = fastRemote;
-        remoteResolvedInline = true;
-        ({ tzAnalysis, languageCountryMatch, assessment } = evaluateCurrent(ipIntel));
-        // Keep cacheHit=false so waitUntil still runs ip-api.com merge and persists cache,
-        // but skip the redundant second ipapi.is paid call (already resolved inline above).
-      }
-    }
-
-    // NOTE: IP geo was already resolved in wave 1 (parallel), so the browser-vs-IP
-    // timezone/language check has data even on a VPS with no request.cf. No second
-    // sequential lookup here keeps the redirect path fast.
 
     const currentPath = client.path || "/";
     let redirectUrl: string | null = null;
@@ -309,9 +276,9 @@ export async function POST(request: Request) {
           const remoteIntel = await enrichIpAndCacheInBackground(cfMeta, workerEnv.DB, {
             ipapiIsKey: workerEnv.IPAPI_IS_KEY,
             radarToken: workerEnv.CLOUDFLARE_RADAR_API_TOKEN,
-            preResolvedIpApiIs: remoteResolvedInline ? ipIntel : null,
+            preResolvedIpApiIs: null,
           });
-          if (remoteIntel && !remoteResolvedInline) {
+          if (remoteIntel) {
             await updateVisitWithRemoteIpIntel(workerEnv.DB, visitId, remoteIntel);
           }
         } catch {

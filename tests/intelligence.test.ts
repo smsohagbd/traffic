@@ -649,7 +649,7 @@ test("Anti-detect profile hiding webdriver is still caught via seeded canvas noi
   assert.ok(res.flags.some((f) => f.code === "CANVAS_NOISE_INJECTION"));
 });
 
-test("Desktop window emulating mobile (dpr 1 + desktop fonts) is flagged without touching real phones", () => {
+test("Desktop-window telemetry stays soft and does not reject normal mobile profiles", () => {
   const cfMeta = makeCfMeta();
   const ipIntel = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
 
@@ -662,6 +662,13 @@ test("Desktop window emulating mobile (dpr 1 + desktop fonts) is flagged without
       platform: "Linux armv81",
     },
     screen: { ...makeClient().screen, devicePixelRatio: 1 },
+    graphics: {
+      ...makeClient().graphics,
+      webglVendor: "WebKit",
+      webglRenderer: "WebKit WebGL",
+      webglUnmaskedVendor: "Google Inc. (ARM)",
+      webglUnmaskedRenderer: "ANGLE (ARM, Mali-G57 MC2, OpenGL ES 3.2)",
+    },
     fonts: {
       detected: ["Arial", "Helvetica", "Times New Roman", "Calibri", "Cambria", "Consolas", "Segoe UI", "Segoe UI Emoji", "Bahnschrift", "Tahoma"],
       count: 10,
@@ -682,7 +689,9 @@ test("Desktop window emulating mobile (dpr 1 + desktop fonts) is flagged without
     res1.flags.some((f) => f.code === "MOBILE_DPR_DESKTOP_WINDOW"),
     "Expected MOBILE_DPR_DESKTOP_WINDOW flag on dpr=1 + desktop font set mobile UA"
   );
-  assert.ok(res1.trustScore <= 59, `Expected single-high-flag cap 59, got ${res1.trustScore}`);
+  const dprFlag = res1.flags.find((f) => f.code === "MOBILE_DPR_DESKTOP_WINDOW");
+  assert.equal(dprFlag?.severity, "medium");
+  assert.ok(res1.trustScore >= 70, `Expected soft signal to remain >=70, got ${res1.trustScore}`);
 
   // Real Android phone with realistic dpr must stay clean (no dpr flag, high score).
   const realPhone = makeClient({
@@ -715,6 +724,46 @@ test("Desktop window emulating mobile (dpr 1 + desktop fonts) is flagged without
   assert.equal(res2.flags.some((f) => f.code === "MOBILE_DPR_DESKTOP_WINDOW"), false);
   assert.equal(res2.verdict, "REAL_HUMAN");
   assert.ok(res2.trustScore >= 90, `Expected >=90, got ${res2.trustScore}`);
+
+  // Budget Android phone reporting dpr=1 + only fallback Tahoma (no Windows-exclusive fonts)
+  // must stay clean too.
+  const budgetPhone = makeClient({
+    ...realPhone,
+    screen: { ...realPhone.screen, devicePixelRatio: 1 },
+    fonts: { detected: ["Arial", "Helvetica", "Tahoma"], count: 3, hash: "tahoma_only" },
+  });
+  const resBudget = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis: tz2,
+    languageCountryMatch: true,
+    client: budgetPhone,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+  assert.equal(resBudget.flags.some((f) => f.code === "MOBILE_DPR_DESKTOP_WINDOW"), false);
+  assert.equal(resBudget.flags.some((f) => f.code === "OS_FONTS_MISMATCH"), false);
+  assert.equal(resBudget.verdict, "REAL_HUMAN");
+
+  // A non-standard WebAudio rate remains informational and cannot classify a visitor alone.
+  const farmBot = makeClient({
+    ...emulator,
+    audio: { ...emulator.audio, sampleRate: 48000 },
+  });
+  const resFarm = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis: tz1,
+    languageCountryMatch: true,
+    client: farmBot,
+    jsExecuted: true,
+    repeatFingerprintCount: 1,
+  });
+  const audioFlag = resFarm.flags.find((f) => f.code === "AUDIO_SAMPLE_RATE_SPOOFED");
+  assert.equal(audioFlag?.severity, "info");
+  assert.equal(audioFlag?.penalty, 0);
+  assert.equal(resFarm.verdict, "REAL_HUMAN");
+  assert.ok(resFarm.trustScore >= 70, `Expected soft signals to remain >=70, got ${resFarm.trustScore}`);
 });
 
 test("Redirect helpers validate URLs, sanitize slugs, preserve params, and block non-human traffic", () => {

@@ -669,7 +669,9 @@ export function evaluateTrafficTrust(params: {
 
     // OS vs Installed System Fonts mismatch (catches AdsPower / Dolphin cross-OS profiles)
     const detectedFonts = client.fonts.detected ?? [];
-    const windowsFonts = detectedFonts.filter((f) => f === "Bahnschrift" || f === "Segoe UI Emoji" || f === "Segoe UI" || f === "Calibri" || f === "Cambria" || f === "Consolas" || f === "Tahoma");
+    // Tahoma is excluded here because Android/iOS system fallback fonts can match Tahoma's
+    // width in the canvas/DOM probe; the remaining 6 are strictly Windows-exclusive.
+    const windowsFonts = detectedFonts.filter((f) => f === "Bahnschrift" || f === "Segoe UI Emoji" || f === "Segoe UI" || f === "Calibri" || f === "Cambria" || f === "Consolas");
     const appleFonts = detectedFonts.filter((f) => f === "San Francisco" || f === "SF Pro Text" || f === "Apple Color Emoji" || f === "Helvetica Neue");
     // Font mismatch is SOFT telemetry only (user decision): the width-probe can report
     // fallback-font false positives on real Android/iOS, so it must never drive a bot
@@ -701,21 +703,19 @@ export function evaluateTrafficTrust(params: {
       });
     }
 
-    // Corroborated desktop-window-on-mobile-UA rule. A real phone NEVER reports
-    // devicePixelRatio ~1 (phones report 1.75-4; verified across the full visit log —
-    // desktop-window emulators all report dpr=1). Windows-font presence corroborates it:
-    // fonts alone stay soft per policy, but screen evidence + font set together is a
-    // spoof fingerprint. Real mobile users in the log: 0 hits on this combo.
+    // Soft desktop-window-on-mobile-UA telemetry. dpr=1 and Windows-like fonts can be
+    // produced by mobile browsers, privacy modes, browser zoom, and embedded traffic
+    // environments, so this must not be a high-severity bot signal by itself.
     const claimedMobileOs =
       parsedUa.osName === "Android" || parsedUa.osName === "iOS";
     if (claimedMobileOs && client.screen.devicePixelRatio <= 1.25 && windowsFonts.length >= 2) {
       addFlag({
         code: "MOBILE_DPR_DESKTOP_WINDOW",
         category: "device",
-        severity: "high",
+        severity: "medium",
         title: "Desktop Window Emulating Mobile (dpr 1)",
         detail: `Mobile UA but devicePixelRatio=${client.screen.devicePixelRatio} (real phones report 1.75-4) while host exposes the desktop font set (${windowsFonts.join(", ")}) — desktop window pretending to be a phone.`,
-        penalty: 45,
+        penalty: 15,
       });
     }
 
@@ -760,6 +760,24 @@ export function evaluateTrafficTrust(params: {
         title: "WebGL Pixel Noise Randomization Detected",
         detail: "Repeated WebGL readPixels on identical render buffer produced inconsistent bytes.",
         penalty: 45,
+      });
+    }
+
+    // Our probe requests 44100 Hz, but browsers may negotiate another valid output rate
+    // (especially Android/embedded browsers). Keep this as telemetry only; it must never
+    // classify a visitor as a bot by itself.
+    if (
+      typeof client.audio?.sampleRate === "number" &&
+      client.audio.sampleRate > 0 &&
+      client.audio.sampleRate !== 44100
+    ) {
+      addFlag({
+        code: "AUDIO_SAMPLE_RATE_SPOOFED",
+        category: "fingerprint",
+        severity: "info",
+        title: "Spoofed WebAudio Sample Rate",
+        detail: `OfflineAudioContext was created at 44100 Hz but reported sampleRate=${client.audio.sampleRate} (WebAudio hook/anti-detect spoofing).`,
+        penalty: 0,
       });
     }
 
