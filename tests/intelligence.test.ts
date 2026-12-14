@@ -452,6 +452,53 @@ test("Scorer catches headless bot on datacenter IP with timezone mismatch and ca
   assert.ok(res.flags.some((f) => f.code === "CANVAS_NOISE_INJECTION"));
 });
 
+test("Mobile IP/browser timezone difference is soft and does not reject a clean phone", () => {
+  const cfMeta = makeCfMeta({
+    country: "BG",
+    timezone: "Europe/Sofia",
+    asn: 12716,
+    asOrganization: "A1 Bulgaria EAD",
+    headers: {
+      ...makeCfMeta().headers,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; V2116) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.7778.178 Mobile Safari/537.36",
+    },
+  });
+  const client = makeClient({
+    navigator: {
+      ...makeClient().navigator,
+      userAgent: cfMeta.headers.userAgent!,
+      platform: "Linux armv6l",
+      userAgentData: null,
+    },
+    timezone: { ...makeClient().timezone, iana: "UTC", offsetMinutes: 0 },
+    screen: { ...makeClient().screen, width: 412, height: 732, devicePixelRatio: 2 },
+    graphics: {
+      ...makeClient().graphics,
+      webglVendor: "WebKit",
+      webglRenderer: "WebKit WebGL",
+      webglUnmaskedVendor: "ARM",
+      webglUnmaskedRenderer: "Mali-T830",
+    },
+    fonts: { detected: [], count: 0, hash: "empty_fonts" },
+  });
+  const ipIntel = classifyFromAsnAndOrg(cfMeta.asn, cfMeta.asOrganization, cfMeta.country, cfMeta.timezone);
+  const tzAnalysis = analyzeTimezoneConsistency(client.timezone.iana, client.timezone.offsetMinutes, cfMeta.timezone);
+  const res = evaluateTrafficTrust({
+    cfMeta,
+    ipIntel,
+    tzAnalysis,
+    languageCountryMatch: null,
+    client,
+    jsExecuted: true,
+  });
+  const flag = res.flags.find((f) => f.code === "IP_BROWSER_TZ_MISMATCH");
+  assert.equal(flag?.severity, "low");
+  assert.equal(flag?.penalty, 8);
+  assert.equal(res.verdict, "REAL_HUMAN");
+  assert.ok(res.trustScore >= 90, `Expected clean mobile score >=90, got ${res.trustScore}`);
+});
+
 test("WebRTC leak helper ignores invalid SDP tokens and same-/24 CGNAT IPs", () => {
   const cgnat = analyzeWebRtcLeak("202.181.6.120", [":2015640466", "202.181.6.124"]);
   assert.deepEqual(cgnat.mismatchedIps, []);

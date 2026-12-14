@@ -306,13 +306,21 @@ export function evaluateTrafficTrust(params: {
 
   if (tzAnalysis.status === "mismatch") {
     const absDiff = tzAnalysis.diffMinutes ?? 0;
+    const mobileTimezoneDifference = parsedUa.deviceType === "mobile" || parsedUa.deviceType === "tablet";
     addFlag({
       code: "IP_BROWSER_TZ_MISMATCH",
       category: "timezone",
-      severity: absDiff >= 120 ? "high" : "medium",
-      title: "IP vs Browser Timezone Mismatch",
-      detail: tzAnalysis.explanation,
-      penalty: absDiff >= 120 ? 45 : 25,
+      // Mobile browsers and traffic networks commonly run with UTC or a manually
+      // selected timezone. Keep this useful as telemetry without rejecting mobile
+      // visitors solely because their clock zone differs from the IP geolocation.
+      severity: mobileTimezoneDifference ? "low" : absDiff >= 120 ? "high" : "medium",
+      title: mobileTimezoneDifference
+        ? "Mobile Timezone Diff (Soft Signal)"
+        : "IP vs Browser Timezone Mismatch",
+      detail: mobileTimezoneDifference
+        ? `${tzAnalysis.explanation} Mobile timezone differences are treated as a soft signal unless corroborated by stronger automation or network evidence.`
+        : tzAnalysis.explanation,
+      penalty: mobileTimezoneDifference ? 8 : absDiff >= 120 ? 45 : 25,
     });
   } else if (tzAnalysis.status === "offset_match") {
     addFlag({
@@ -931,11 +939,14 @@ export function evaluateTrafficTrust(params: {
   const botRiskScore = 100 - trustScore;
 
   let verdict: VerdictType = "REAL_HUMAN";
+  const mobileTimezoneMismatch =
+    (parsedUa.deviceType === "mobile" || parsedUa.deviceType === "tablet") &&
+    tzAnalysis.status === "mismatch";
   if (hasDefinitiveBot || hasDefinitiveSpoof || trustScore < 35) {
     verdict = "LIKELY_FAKE_BOT";
   } else if (ipIntel.isDatacenter && !ipIntel.isVpn && trustScore < 55) {
     verdict = "DATACENTER_TRAFFIC";
-  } else if (trustScore < 70 || ipIntel.isVpn || ipIntel.isProxy || tzAnalysis.status === "mismatch") {
+  } else if (trustScore < 70 || ipIntel.isVpn || ipIntel.isProxy || (tzAnalysis.status === "mismatch" && !mobileTimezoneMismatch)) {
     verdict = "SUSPICIOUS";
   }
 
