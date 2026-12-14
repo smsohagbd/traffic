@@ -713,8 +713,8 @@ export function evaluateTrafficTrust(params: {
         code: "MOBILE_DPR_DESKTOP_WINDOW",
         category: "device",
         severity: "medium",
-        title: "Desktop Window Emulating Mobile (dpr 1)",
-        detail: `Mobile UA but devicePixelRatio=${client.screen.devicePixelRatio} (real phones report 1.75-4) while host exposes the desktop font set (${windowsFonts.join(", ")}) — desktop window pretending to be a phone.`,
+        title: "Unusual Mobile Rendering Profile (dpr 1)",
+        detail: `Mobile UA with devicePixelRatio=${client.screen.devicePixelRatio} and Windows-like fonts (${windowsFonts.join(", ")}). This is an unusual profile, not definitive bot proof.`,
         penalty: 15,
       });
     }
