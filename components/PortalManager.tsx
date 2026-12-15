@@ -6,6 +6,7 @@ import type { PortalConfig, PortalLink } from "@/lib/types";
 const EMPTY_PORTAL: PortalConfig = {
   heading: "",
   description: "",
+  destinationUrl: "",
   links: [],
   adCode: "",
   showAgeNotice: true,
@@ -148,6 +149,22 @@ export function PortalManager() {
               Show &quot;18+ only&quot; notice
             </label>
           </div>
+
+          <label className="block">
+            <span className="mb-1 block text-[11px] font-medium text-slate-300">
+              Homepage destination link (all Watch, image and Share actions)
+            </span>
+            <input
+              type="url"
+              value={portal.destinationUrl}
+              onChange={(e) => setPortal((p) => ({ ...p, destinationUrl: e.target.value }))}
+              placeholder="https://your-offer.example/..."
+              className="w-full rounded-lg border border-sky-500/50 bg-slate-950 px-3 py-2 font-mono text-sm text-sky-200 outline-none focus:border-sky-400"
+            />
+            <span className="mt-1 block text-[10px] text-slate-500">
+              Ekhaney sudhu 1ta link din. Homepage-er sob clickable item ei link-e jabe.
+            </span>
+          </label>
 
           <label className="block">
             <span className="mb-1 block text-[11px] font-medium text-slate-300">

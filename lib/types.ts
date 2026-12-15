@@ -396,6 +396,8 @@ export interface PortalLink {
 export interface PortalConfig {
   heading: string;
   description: string;
+  /** One destination used by every homepage CTA, card and image. */
+  destinationUrl?: string;
   links: PortalLink[];
   /** Raw HTML/JS snippet rendered in the portal body (Adsterra popunder etc.). */
   adCode: string;

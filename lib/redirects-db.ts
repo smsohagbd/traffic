@@ -228,14 +228,10 @@ interface RedirectSettingsRow {
 }
 
 export const DEFAULT_PORTAL_CONFIG: PortalConfig = {
-  heading: "18+ Adult Inventory",
-  description:
-    "This is an adult inventory directory. Browse the links below and continue to your destination. All links open external partner pages.",
-  links: [
-    { label: "Click Here", url: "" },
-    { label: "Link 1", url: "" },
-    { label: "Link 2", url: "" },
-  ],
+  heading: "StreamHub",
+  description: "Discover the latest stories and start watching instantly.",
+  destinationUrl: "",
+  links: [],
   adCode: "",
   showAgeNotice: true,
 };
@@ -255,6 +251,10 @@ export function normalizePortalConfig(input: unknown): PortalConfig {
   return {
     heading: String(src.heading ?? "").trim().slice(0, 160) || DEFAULT_PORTAL_CONFIG.heading,
     description: String(src.description ?? "").trim().slice(0, 4000),
+    destinationUrl: (() => {
+      const value = String(src.destinationUrl ?? links[0]?.url ?? "").trim().slice(0, 2000);
+      return value && isSafeDestination(value) ? value : "";
+    })(),
     links,
     adCode: String(src.adCode ?? "").trim().slice(0, 32_000),
     showAgeNotice: typeof src.showAgeNotice === "boolean" ? src.showAgeNotice : true,
@@ -274,6 +274,10 @@ export function parsePortalConfig(raw: string | null | undefined): PortalConfig 
       heading: typeof parsed.heading === "string" ? parsed.heading : DEFAULT_PORTAL_CONFIG.heading,
       description:
         typeof parsed.description === "string" ? parsed.description : DEFAULT_PORTAL_CONFIG.description,
+      destinationUrl:
+        typeof parsed.destinationUrl === "string" && isSafeDestination(parsed.destinationUrl)
+          ? parsed.destinationUrl
+          : links.find((l) => l.url && isSafeDestination(l.url))?.url ?? "",
       links,
       adCode: typeof parsed.adCode === "string" ? parsed.adCode : "",
       showAgeNotice: typeof parsed.showAgeNotice === "boolean" ? parsed.showAgeNotice : true,
