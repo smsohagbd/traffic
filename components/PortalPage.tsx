@@ -40,10 +40,10 @@ export function PortalPage({ portal, customHeadCode }: { portal: PortalConfig; c
 
       <header className="stream-nav">
         <div className="nav-left">
-          <Link href={destination} className="brand"><span className="brand-icon">▶</span><span>{portal.heading || "StreamHub"}</span></Link>
+          <Link href={destination} className="brand" aria-label="Home"><span className="brand-icon">▶</span></Link>
           <nav className="nav-links"><Link href={destination} className="active">Home</Link><Link href={destination}>Short</Link><Link href={destination}>Categories</Link><Link href={destination}>Subscribe</Link><Link href={destination}>Download</Link></nav>
         </div>
-        <div className="nav-right"><div className="search-box">🔍 <input placeholder="Search titles..." aria-label="Search titles" /></div><button className="nav-pill">🌐 Auto ▾</button><button className="nav-pill">👤 Visitor</button></div>
+        <div className="nav-right"><div className="search-box">🔍 <input placeholder="Search titles..." aria-label="Search titles" /></div></div>
       </header>
 
       <main className="stream-container">
